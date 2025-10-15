@@ -1,4 +1,5 @@
-QT += core gui widgets
+QT += core gui widgets dbus network # 添加dbus模块
+
 
 TARGET = agv_remoter_vision
 TEMPLATE = app
@@ -35,15 +36,19 @@ DEFINES += QT_QPA_PLATFORM=linuxfb
 CONFIG += debug
 QMAKE_CXXFLAGS += -g
 
-# 源文件
+# 源文件 - 修正文件名
 SOURCES += \
     main.cpp \
     mainwindow.cpp \
-    camerathread.cpp
+    camerathread.cpp \
+    wifimanager_dbus.cpp \
+    virtualkeyboard.cpp
 
 HEADERS += \
     mainwindow.h \
-    camerathread.h
+    camerathread.h \
+    wifimanager_dbus.h \
+    virtualkeyboard.h
 
 # 复制MvCameraControl.h到项目目录（或者使用原始路径）
 # 如果直接使用SDK的头文件，确保INCLUDEPATH设置正确

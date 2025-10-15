@@ -6,7 +6,7 @@ int main(int argc, char *argv[])
 {
     // 设置使用linuxfb平台
     qputenv("QT_QPA_PLATFORM", "linuxfb");
-    
+
     QApplication a(argc, argv);
     
     MainWindow w;

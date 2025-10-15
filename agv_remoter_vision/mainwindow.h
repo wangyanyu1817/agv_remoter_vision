@@ -4,8 +4,20 @@
 #include <QMainWindow>
 #include <QLabel>
 #include <QPushButton>
+#include <QDialog>
+#include <QLineEdit>
+#include <QCheckBox>
+#include <QMenuBar>
+#include <QMenu>
+#include <QAction>
+#include <QStackedWidget>
+#include <QListWidget>
+#include <QGroupBox>
+#include "wifimanager_dbus.h"
+
 
 class CameraThread;
+class WifiManagerDBus;  // 前向声明
 
 class MainWindow : public QMainWindow
 {
@@ -20,14 +32,80 @@ private slots:
     void onStopCamera();
     void onNewImage(const QImage &image);
     void onCameraError(const QString &error);
+    void onShowWifiSettings();
+    void onShowCameraView();
+    void onShowNetworkStatus();  // 新增：显示网络状态视图
+    void onExitApplication();
+    void onScanWifi();
+    void onConnectWifi();
+    void onWifiListClicked(QListWidgetItem *item);
+    void onDhcpToggled(bool enabled);
+    void onRefreshWifiList();
+    void updateCurrentWifiInfo(const QString &state);
+    // void onSettingsClicked();
 
 private:
-    void setupUI();
     
+    // 菜单栏相关
+    QMenu *m_cameraMenu;
+    QMenu *m_networkMenu;
+    QMenu *m_systemMenu;
+    QAction *m_startCameraAction;
+    QAction *m_stopCameraAction;
+    QAction *m_wifiSettingsAction;
+    QAction *m_networkStatusAction; // 新增：网络状态动作
+    QAction *m_exitAction;
+
+    // 主界面组件
+    QStackedWidget *m_stackedWidget;
+    QWidget *m_cameraWidget;
+    QWidget *m_wifiWidget;
+    QWidget *m_networkStatusWidget; // 新增：网络状态视图
+    
+    // 相机视图组件
     QLabel *m_imageLabel;
-    QPushButton *m_startButton;
-    QPushButton *m_stopButton;
     CameraThread *m_cameraThread;
+
+    // WiFi视图组件
+    QListWidget *m_wifiList;
+    QLineEdit *m_wifiNameEdit;
+    QLineEdit *m_passwordEdit;
+    QCheckBox *m_dhcpCheckBox;
+    QLineEdit *m_ipEdit;
+    QLineEdit *m_netmaskEdit;
+    QLineEdit *m_gatewayEdit;
+    QPushButton *m_scanButton;
+    QPushButton *m_connectButton;
+    QPushButton *m_refreshButton;
+    QPushButton *m_backButton;
+
+    // 网络状态视图组件
+    QLabel *m_statusSsidLabel;
+    QLabel *m_statusIpLabel;
+    QLabel *m_statusNetmaskLabel;
+    QLabel *m_statusGatewayLabel;
+    QLabel *m_statusDhcpLabel;
+    QLabel *m_statusMacLabel;       // 新增：MAC地址显示
+    QLabel *m_statusSignalLabel;    // 新增：信号强度显示
+    QPushButton *m_refreshStatusButton;
+    QPushButton *m_backStatusButton;
+
+    WifiManagerDBus *m_wifiManager;
+
+    void setupUI();
+    void setupMenuBar();
+    void setupCameraView();
+    void setupWifiView();
+    void setupNetworkStatusView();  // 新增：设置网络状态视图
+    void refreshNetworkStatus();    // 新增：刷新网络状态信息
+    void refreshWifiList();
+    void applyWifiSettings();
+
+    // 新增：辅助方法声明
+    QString getMacAddress();
+    QString getSignalStrength();
+    QLabel* createStatusLabel();
+    // QLabel* createStatusLabel(const QString &text);
 };
 
 #endif // MAINWINDOW_H

@@ -1,19 +1,61 @@
 #include "mainwindow.h"
 #include "camerathread.h"
+#include "wifimanager_dbus.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QWidget>
 #include <QMessageBox>
 #include <QDebug>
+#include <QTimer>
+#include <QStatusBar>
+#include <QFormLayout>
+#include <QGroupBox>
+#include <QListWidget>
+#include <QListWidgetItem>
+#include <QProcess>
+#include <QKeySequence>
+#include <QShortcut>
+#include <QNetworkInterface>  // 确保包含这个头文件
+#include <QProcess>
+
+// 删除重复的构造函数
+// WifiSettingsDialog::WifiSettingsDialog(QWidget *parent)
+//     : QDialog(parent)
+// {
+//     setupUI();
+// }
 
 MainWindow::MainWindow(QWidget *parent)
-    : QMainWindow(parent), m_cameraThread(nullptr)
+    : QMainWindow(parent), 
+      m_cameraThread(nullptr),
+      m_wifiManager(nullptr)
 {
+    // 初始化Wi-Fi管理器
+    m_wifiManager = new WifiManagerDBus(this);
+    if (!m_wifiManager->initialize()) {
+        qDebug() << "Wi-Fi管理器初始化失败";
+    }
+    
     setupUI();
-    setWindowTitle("海康相机图像显示");
+    setupMenuBar();
+    setWindowTitle("海康相机图像显示系统");
     
     // 全屏显示（适合嵌入式环境）
-    showFullScreen();
+    // showFullScreen();
+    // showMaximized();
+    resize(800, 480); // 设置初始窗口大小
+    
+    // 设置状态栏
+    statusBar()->showMessage("就绪");
+
+    // ✅ 新增：连接状态变化信号，用于更新WiFi信息显示
+    connect(m_wifiManager, &WifiManagerDBus::connectionStateChanged,
+            this, &MainWindow::updateCurrentWifiInfo);
+            
+    // ✅ 新增：定时刷新网络状态（每10秒一次）
+    QTimer *refreshTimer = new QTimer(this);
+    connect(refreshTimer, &QTimer::timeout, this, &MainWindow::refreshNetworkStatus);
+    refreshTimer->start(10000); // 10秒
 }
 
 MainWindow::~MainWindow()
@@ -23,50 +65,282 @@ MainWindow::~MainWindow()
     }
 }
 
+void MainWindow::setupCameraView()
+{
+    m_cameraWidget = new QWidget(this);
+    QVBoxLayout *layout = new QVBoxLayout(m_cameraWidget);
+    layout->setContentsMargins(10, 10, 10, 10); // 设置边距
+    layout->setSpacing(10);
+    
+    // 图像显示区域
+    m_imageLabel = new QLabel(this);
+    m_imageLabel->setAlignment(Qt::AlignCenter);
+    m_imageLabel->setStyleSheet("QLabel { background-color: black; border: 2px solid #cccccc; }");
+    // m_imageLabel->setMinimumSize(800, 600);
+    m_imageLabel->setMinimumSize(600, 400); // 减小最小尺寸
+    m_imageLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    
+    // 设置初始提示文本
+    m_imageLabel->setText("请从菜单栏选择【相机】->【开始采集】来启动相机");
+    m_imageLabel->setStyleSheet("QLabel { background-color: black; color: white; font-size: 16px; border: 1px solid #cccccc; }");
+    
+    layout->addWidget(m_imageLabel);
+    
+    m_stackedWidget->addWidget(m_cameraWidget);
+}
+
+
+void MainWindow::setupWifiView()
+{
+    m_wifiWidget = new QWidget(this);
+    QHBoxLayout *mainLayout = new QHBoxLayout(m_wifiWidget);
+    mainLayout->setContentsMargins(10, 10, 10, 10);
+    mainLayout->setSpacing(15);
+    m_wifiWidget->setMinimumSize(600, 400); // 设置最小尺寸
+    
+    // // 标题
+    // QLabel *titleLabel = new QLabel("WiFi 网络设置", this);
+    // titleLabel->setAlignment(Qt::AlignCenter);
+    // titleLabel->setStyleSheet("font-size: 24px; font-weight: bold; margin: 10px;");
+    // mainLayout->addWidget(titleLabel);
+    
+    // WiFi 列表区域
+    QGroupBox *wifiListGroup = new QGroupBox("可用网络", this);
+    wifiListGroup->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
+    QVBoxLayout *wifiListLayout = new QVBoxLayout(wifiListGroup);
+    wifiListLayout->setContentsMargins(8, 15, 8, 8);
+    wifiListLayout->setSpacing(8);
+    
+    m_wifiList = new QListWidget(this);
+    m_wifiList->setStyleSheet("QListWidget { font-size: 14px; }");
+    m_wifiList->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+        m_wifiList->setMaximumHeight(120); // 限制列表高度
+    connect(m_wifiList, &QListWidget::itemClicked, this, &MainWindow::onWifiListClicked);
+    
+    QHBoxLayout *wifiButtonLayout = new QHBoxLayout();
+    m_scanButton = new QPushButton("扫描网络", this);
+    m_refreshButton = new QPushButton("刷新", this);
+
+    // // 设置按钮样式 - 使用更小的按钮
+    // QString smallButtonStyle = "QPushButton { font-size: 12px; padding: 6px 12px; }";
+    // m_scanButton->setStyleSheet(smallButtonStyle);
+    // m_refreshButton->setStyleSheet(smallButtonStyle);
+    
+    connect(m_scanButton, &QPushButton::clicked, this, &MainWindow::onScanWifi);
+    connect(m_refreshButton, &QPushButton::clicked, this, &MainWindow::onRefreshWifiList);
+    
+    wifiButtonLayout->addWidget(m_scanButton);
+    wifiButtonLayout->addWidget(m_refreshButton);
+    wifiButtonLayout->addStretch();
+    
+    wifiListLayout->addWidget(m_wifiList);
+    wifiListLayout->addLayout(wifiButtonLayout);
+    
+    // 按钮区域
+    QHBoxLayout *buttonLayout = new QHBoxLayout();
+    m_connectButton = new QPushButton("连接", this);
+    m_backButton = new QPushButton("返回", this);
+    
+    m_connectButton->setStyleSheet("QPushButton { font-size: 16px; background-color: #4CAF50; color: white; padding: 8px; }");
+    m_backButton->setStyleSheet("QPushButton { font-size: 16px; background-color: #f44336; color: white; padding: 8px; }");
+    
+    connect(m_connectButton, &QPushButton::clicked, this, &MainWindow::onConnectWifi);
+    connect(m_backButton, &QPushButton::clicked, this, &MainWindow::onShowCameraView);
+    
+    buttonLayout->addWidget(m_connectButton);
+    buttonLayout->addStretch();
+    buttonLayout->addWidget(m_backButton);
+    
+    // 连接设置区域
+    QGroupBox *connectGroup = new QGroupBox("连接设置", this);
+    connectGroup->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
+    QFormLayout *connectLayout = new QFormLayout(connectGroup);
+    connectLayout->setContentsMargins(8, 15, 8, 8);
+    connectLayout->setVerticalSpacing(8);
+    connectLayout->setHorizontalSpacing(10);
+    
+    m_wifiNameEdit = new QLineEdit(this);
+    m_passwordEdit = new QLineEdit(this);
+    m_passwordEdit->setEchoMode(QLineEdit::Password);
+    
+    m_dhcpCheckBox = new QCheckBox("使用DHCP自动获取IP", this);
+    m_dhcpCheckBox->setChecked(true);
+
+    connect(m_dhcpCheckBox, &QCheckBox::toggled, this, &MainWindow::onDhcpToggled);
+    
+    m_ipEdit = new QLineEdit(this);
+    m_ipEdit->setPlaceholderText("例如: 192.168.1.100");
+    m_ipEdit->setEnabled(false);
+    
+    m_netmaskEdit = new QLineEdit(this);
+    m_netmaskEdit->setPlaceholderText("例如: 255.255.255.0");
+    m_netmaskEdit->setEnabled(false);
+    
+    m_gatewayEdit = new QLineEdit(this);
+    m_gatewayEdit->setPlaceholderText("例如: 192.168.1.1");
+    m_gatewayEdit->setEnabled(false);
+    
+    connectLayout->addRow("WiFi名称:", m_wifiNameEdit);
+    connectLayout->addRow("密码:", m_passwordEdit);
+    connectLayout->addRow(m_dhcpCheckBox);
+    connectLayout->addRow("IP地址:", m_ipEdit);
+    connectLayout->addRow("子网掩码:", m_netmaskEdit);
+    connectLayout->addRow("网关:", m_gatewayEdit);
+    connectLayout->addRow(buttonLayout);
+    
+    // 添加到主布局
+    mainLayout->addWidget(wifiListGroup);
+    mainLayout->addWidget(connectGroup);
+    // mainLayout->addLayout(buttonLayout);
+    
+    m_stackedWidget->addWidget(m_wifiWidget);
+    
+    // 设置控件样式
+    QFont font;
+    font.setPointSize(14);
+    m_wifiNameEdit->setFont(font);
+    m_passwordEdit->setFont(font);
+    m_dhcpCheckBox->setFont(font);
+    m_ipEdit->setFont(font);
+    m_netmaskEdit->setFont(font);
+    m_gatewayEdit->setFont(font);
+    m_scanButton->setFont(font);
+    m_refreshButton->setFont(font);
+    m_connectButton->setFont(font);
+    m_backButton->setFont(font);
+}
+
+void MainWindow::setupMenuBar()
+{
+    // 创建菜单栏
+    QMenuBar *menuBar = new QMenuBar(this);
+    setMenuBar(menuBar);
+    
+    // 相机菜单
+    m_cameraMenu = menuBar->addMenu("视图");
+    
+    QAction *cameraViewAction = new QAction("相机视图", this);
+    cameraViewAction->setShortcut(QKeySequence("Ctrl+1"));
+    connect(cameraViewAction, &QAction::triggered, this, &MainWindow::onShowCameraView);
+    
+    m_cameraMenu->addAction(cameraViewAction);
+    m_cameraMenu->addSeparator();
+    
+    // 网络菜单（合并所有网络相关功能）
+    m_networkMenu = menuBar->addMenu("网络");
+    
+    m_wifiSettingsAction = new QAction("网络设置", this);
+    m_wifiSettingsAction->setShortcut(QKeySequence("Ctrl+2"));
+    connect(m_wifiSettingsAction, &QAction::triggered, this, &MainWindow::onShowWifiSettings);
+    
+    m_networkStatusAction = new QAction("网络状态", this);  // 新增
+    m_networkStatusAction->setShortcut(QKeySequence("Ctrl+3"));
+    connect(m_networkStatusAction, &QAction::triggered, this, &MainWindow::onShowNetworkStatus);
+    
+    m_networkMenu->addAction(m_wifiSettingsAction);
+    m_networkMenu->addAction(m_networkStatusAction);
+    m_networkMenu->addSeparator();
+    
+    // 相机控制菜单
+    QMenu *cameraControlMenu = menuBar->addMenu("相机");
+    
+    m_startCameraAction = new QAction("开始采集", this);
+    m_startCameraAction->setShortcut(QKeySequence("Ctrl+S"));
+    connect(m_startCameraAction, &QAction::triggered, this, &MainWindow::onStartCamera);
+    
+    m_stopCameraAction = new QAction("停止采集", this);
+    m_stopCameraAction->setShortcut(QKeySequence("Ctrl+T"));
+    m_stopCameraAction->setEnabled(false);
+    connect(m_stopCameraAction, &QAction::triggered, this, &MainWindow::onStopCamera);
+    
+    cameraControlMenu->addAction(m_startCameraAction);
+    cameraControlMenu->addAction(m_stopCameraAction);
+    
+    // 系统菜单
+    m_systemMenu = menuBar->addMenu("系统");
+    
+    m_exitAction = new QAction("退出", this);
+    m_exitAction->setShortcut(QKeySequence("Ctrl+Q"));
+    connect(m_exitAction, &QAction::triggered, this, &MainWindow::onExitApplication);
+    
+    m_systemMenu->addAction(m_exitAction);
+    
+    // 设置菜单栏样式
+    menuBar->setStyleSheet(
+        "QMenuBar {"
+        "    background-color: #2c3e50;"
+        "    color: white;"
+        "    font-size: 16px;"
+        "    font-weight: bold;"
+        "}"
+        "QMenuBar::item {"
+        "    background-color: #2c3e50;"
+        "    color: white;"
+        "    padding: 8px 16px;"
+        "}"
+        "QMenuBar::item:selected {"
+        "    background-color: #3498db;"
+        "}"
+        "QMenu {"
+        "    background-color: #34495e;"
+        "    color: white;"
+        "    border: 1px solid #7f8c8d;"
+        "    font-size: 14px;"
+        "}"
+        "QMenu::item {"
+        "    padding: 8px 32px 8px 16px;"
+        "}"
+        "QMenu::item:selected {"
+        "    background-color: #3498db;"
+        "}"
+    );
+}
+
 void MainWindow::setupUI()
 {
     QWidget *centralWidget = new QWidget(this);
     setCentralWidget(centralWidget);
     
     QVBoxLayout *mainLayout = new QVBoxLayout(centralWidget);
+    mainLayout->setContentsMargins(5, 5, 5, 5); // 减小边距
+    mainLayout->setSpacing(5); // 减小间距
+
+    // 1. 创建 QStackedWidget
+    m_stackedWidget = new QStackedWidget(this);
+    m_stackedWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     
-    // 图像显示区域
-    m_imageLabel = new QLabel(this);
-    m_imageLabel->setAlignment(Qt::AlignCenter);
-    m_imageLabel->setStyleSheet("QLabel { background-color: black; }");
-    m_imageLabel->setMinimumSize(640, 480);
-    mainLayout->addWidget(m_imageLabel, 1);
+    // 2. 将 QStackedWidget 添加到主布局中，占据主要空间
+    mainLayout->addWidget(m_stackedWidget);
     
-    // 按钮区域
-    QHBoxLayout *buttonLayout = new QHBoxLayout();
-    
-    m_startButton = new QPushButton("开始采集", this);
-    m_stopButton = new QPushButton("停止采集", this);
-    m_stopButton->setEnabled(false);
-    
-    buttonLayout->addWidget(m_startButton);
-    buttonLayout->addWidget(m_stopButton);
-    buttonLayout->addStretch();
-    
-    mainLayout->addLayout(buttonLayout);
-    
-    // 连接信号槽
-    connect(m_startButton, &QPushButton::clicked, this, &MainWindow::onStartCamera);
-    connect(m_stopButton, &QPushButton::clicked, this, &MainWindow::onStopCamera);
+    // 3. 调用 setupCameraView 和 setupWifiView 来创建两个视图并添加到 stackedWidget
+    setupCameraView();  // 这个函数会调用 m_stackedWidget->addWidget(m_cameraWidget);
+    setupWifiView();    // 这个函数会调用 m_stackedWidget->addWidget(m_wifiWidget);
+    setupNetworkStatusView();    // 新增：网络状态视图
+       // 默认显示相机视图
+    m_stackedWidget->setCurrentWidget(m_cameraWidget); 
 }
+
 
 void MainWindow::onStartCamera()
 {
     if (!m_cameraThread) {
         m_cameraThread = new CameraThread(this);
         connect(m_cameraThread, &CameraThread::newImage, this, &MainWindow::onNewImage);
+        connect(m_cameraThread, &QThread::finished, m_cameraThread, &QObject::deleteLater);
         connect(m_cameraThread, &CameraThread::cameraError, this, &MainWindow::onCameraError);
     }
     
     if (m_cameraThread->initCamera()) {
         m_cameraThread->start();
-        m_startButton->setEnabled(false);
-        m_stopButton->setEnabled(true);
+        m_startCameraAction->setEnabled(false);
+        m_stopCameraAction->setEnabled(true);
+        statusBar()->showMessage("相机采集运行中...");
+        
+        // 清除提示文本
+        m_imageLabel->setText("");
+        m_imageLabel->setStyleSheet("QLabel { background-color: black; border: 2px solid #cccccc; }");
+    } else {
+        QMessageBox::critical(this, "错误", "相机初始化失败");
     }
 }
 
@@ -74,8 +348,14 @@ void MainWindow::onStopCamera()
 {
     if (m_cameraThread) {
         m_cameraThread->stopCamera();
-        m_startButton->setEnabled(true);
-        m_stopButton->setEnabled(false);
+        m_cameraThread = nullptr;
+        m_startCameraAction->setEnabled(true);
+        m_stopCameraAction->setEnabled(false);
+        statusBar()->showMessage("相机已停止");
+        
+        // 恢复提示文本
+        m_imageLabel->setText("请从菜单栏选择【相机】->【开始采集】来启动相机");
+        m_imageLabel->setStyleSheet("QLabel { background-color: black; color: white; font-size: 18px; border: 2px solid #cccccc; }");
     }
 }
 
@@ -93,4 +373,608 @@ void MainWindow::onCameraError(const QString &error)
 {
     QMessageBox::critical(this, "相机错误", error);
     onStopCamera();
+    statusBar()->showMessage("相机错误: " + error);
+}
+
+// void MainWindow::onShowWifiSettings()
+// {
+//     m_stackedWidget->setCurrentWidget(m_wifiWidget);
+//     statusBar()->showMessage("网络设置界面");
+//     updateCurrentWifiInfo(""); // 每次进入都刷新
+//     refreshWifiList();
+// }
+
+void MainWindow::onShowCameraView()
+{
+    m_stackedWidget->setCurrentWidget(m_cameraWidget);
+    statusBar()->showMessage("相机视图");
+}
+
+void MainWindow::onExitApplication()
+{
+    // 确认退出
+    QMessageBox::StandardButton reply;
+    reply = QMessageBox::question(this, "确认退出", "确定要退出应用程序吗？",
+                                QMessageBox::Yes | QMessageBox::No);
+    
+    if (reply == QMessageBox::Yes) {
+        // 停止相机
+        if (m_cameraThread) {
+            m_cameraThread->stopCamera();
+        }
+        // QApplication::quit();
+        // QProcess::exec("poweroff"); // 关机命令
+    }
+}
+
+
+void MainWindow::onScanWifi()
+{
+    if (m_wifiManager->requestScan()) {
+        statusBar()->showMessage("正在扫描WiFi网络...");
+        // 3秒后刷新列表
+        QTimer::singleShot(3000, this, &MainWindow::refreshWifiList);
+    } else {
+        QMessageBox::warning(this, "警告", "WiFi扫描失败");
+    }
+}
+
+void MainWindow::onRefreshWifiList()
+{
+    refreshWifiList();
+}
+
+void MainWindow::refreshWifiList()
+{
+    m_wifiList->clear();
+    QList<AccessPoint> accessPoints = m_wifiManager->getAccessPoints();
+    
+    for (const AccessPoint &ap : accessPoints) {
+        QString itemText = QString("%1 (%2%) - %3")
+                              .arg(ap.ssid)
+                              .arg(ap.strength)
+                              .arg(ap.macAddress);
+        QListWidgetItem *item = new QListWidgetItem(itemText);
+        m_wifiList->addItem(item);
+    }
+    
+    statusBar()->showMessage(QString("找到 %1 个WiFi网络").arg(accessPoints.size()));
+}
+
+void MainWindow::onWifiListClicked(QListWidgetItem *item)
+{
+    QString text = item->text();
+    // 提取SSID（第一个空格前的部分）
+    int spaceIndex = text.indexOf(' ');
+    if (spaceIndex > 0) {
+        QString ssid = text.left(spaceIndex);
+        m_wifiNameEdit->setText(ssid);
+    }
+}
+
+void MainWindow::onConnectWifi()
+{
+    applyWifiSettings();
+}
+
+void MainWindow::onDhcpToggled(bool enabled)
+{
+    m_ipEdit->setEnabled(!enabled);
+    m_netmaskEdit->setEnabled(!enabled);
+    m_gatewayEdit->setEnabled(!enabled);
+}
+
+void MainWindow::applyWifiSettings()
+{
+    QString wifiName = m_wifiNameEdit->text().trimmed();
+    QString password = m_passwordEdit->text();
+    
+    if (wifiName.isEmpty()) {
+        QMessageBox::warning(this, "警告", "请输入 Wi-Fi 名称");
+        return;
+    }
+
+    // 显示连接进度
+    QMessageBox::information(this, "提示", "正在连接 Wi-Fi...");
+    statusBar()->showMessage("正在连接Wi-Fi: " + wifiName);
+
+    // 使用DBus连接Wi-Fi
+    if (m_wifiManager->connectToWifi(wifiName, password)) {
+        // 等待连接建立，然后配置IP
+        QTimer::singleShot(3000, this, [this, wifiName]() {
+            ConnectionInfo activeInfo = m_wifiManager->getActiveConnectionInfo();
+            
+            if (activeInfo.uuid.isEmpty()) {
+                QMessageBox::warning(this, "警告", "Wi-Fi连接成功，但无法获取连接信息");
+                statusBar()->showMessage("Wi-Fi连接成功但信息获取失败");
+                return;
+            }
+            
+            if (m_dhcpCheckBox->isChecked()) {
+                if (m_wifiManager->configureDhcp(activeInfo.uuid)) {
+                    QMessageBox::information(this, "成功", 
+                        "网络配置完成！\n"
+                        "Wi-Fi: " + wifiName + "\n"
+                        "IP分配方式: DHCP");
+                    statusBar()->showMessage("网络配置完成 - DHCP模式");
+                } else {
+                    QMessageBox::warning(this, "警告", 
+                        "Wi-Fi连接成功，但DHCP配置失败\n"
+                        "网络可能无法正常访问");
+                    statusBar()->showMessage("DHCP配置失败");
+                }
+            } else {
+                QString ip = m_ipEdit->text().trimmed();
+                QString netmask = m_netmaskEdit->text().trimmed();
+                QString gateway = m_gatewayEdit->text().trimmed();
+                
+                if (ip.isEmpty() || netmask.isEmpty() || gateway.isEmpty()) {
+                    QMessageBox::warning(this, "警告", "请填写完整的静态 IP 信息");
+                    statusBar()->showMessage("静态IP信息不完整");
+                    return;
+                }
+                
+                if (m_wifiManager->configureStaticIp(activeInfo.uuid, ip, netmask, gateway)) {
+                    QMessageBox::information(this, "成功", 
+                        "网络配置完成！\n"
+                        "Wi-Fi: " + wifiName + "\n"
+                        "IP地址: " + ip + "\n"
+                        "网关: " + gateway);
+                    statusBar()->showMessage("网络配置完成 - 静态IP: " + ip);
+                } else {
+                    QMessageBox::warning(this, "警告", 
+                        "Wi-Fi连接成功，但静态IP配置失败\n"
+                        "网络可能无法正常访问");
+                    statusBar()->showMessage("静态IP配置失败");
+                }
+            }
+        });
+    } else {
+        QMessageBox::critical(this, "错误", "Wi-Fi 连接失败");
+        statusBar()->showMessage("Wi-Fi连接失败");
+    }
+}
+
+void MainWindow::setupNetworkStatusView()
+{
+    m_networkStatusWidget = new QWidget(this);
+    QVBoxLayout *mainLayout = new QVBoxLayout(m_networkStatusWidget);
+    mainLayout->setContentsMargins(15, 15, 15, 15);
+    mainLayout->setSpacing(10);
+    
+    m_networkStatusWidget->setMinimumSize(600, 400);
+    // 标题
+    QLabel *titleLabel = new QLabel("网络状态信息", this);
+    titleLabel->setAlignment(Qt::AlignCenter);
+    titleLabel->setStyleSheet(
+        "QLabel {"
+        "    font-size: 24px;"
+        "    font-weight: bold;"
+        "    color: #2c3e50;"
+        "    margin: 20px;"
+        "}"
+    );
+    
+    // 网络状态信息区域
+    QGroupBox *statusGroup = new QGroupBox("当前网络连接状态", this);
+    statusGroup->setStyleSheet(
+        "QGroupBox {"
+        "    font-size: 18px;"
+        "    font-weight: bold;"
+        "    color: #34495e;"
+        "    border: 2px solid #bdc3c7;"
+        "    border-radius: 10px;"
+        "    margin-top: 10px;"
+        "    padding-top: 15px;"
+        "}"
+        "QGroupBox::title {"
+        "    subcontrol-origin: margin;"
+        "    left: 10px;"
+        "    padding: 0 10px 0 10px;"
+        "}"
+    );
+    
+    QFormLayout *formLayout = new QFormLayout(statusGroup);
+    formLayout->setLabelAlignment(Qt::AlignRight);
+    formLayout->setVerticalSpacing(15);
+    formLayout->setHorizontalSpacing(20);
+    
+    // 创建状态标签
+    m_statusSsidLabel = createStatusLabel();
+    m_statusIpLabel = createStatusLabel();
+    m_statusNetmaskLabel = createStatusLabel();
+    m_statusGatewayLabel = createStatusLabel();
+    m_statusDhcpLabel = createStatusLabel();
+    m_statusMacLabel = createStatusLabel();
+    m_statusSignalLabel = createStatusLabel();
+    
+    // 设置标签样式 - 连接状态特殊样式
+    m_statusSsidLabel->setStyleSheet(
+        "QLabel {"
+        "    background-color: #ecf0f1;"
+        "    border: 2px solid #bdc3c7;"
+        "    border-radius: 8px;"
+        "    padding: 12px;"
+        "    min-width: 250px;"
+        "    font-size: 16px;"
+        "    font-weight: bold;"
+        "    color: #e74c3c;"  // 默认红色（未连接）
+        "}"
+    );
+    
+    formLayout->addRow("WiFi名称:", m_statusSsidLabel);
+    formLayout->addRow("IP地址:", m_statusIpLabel);
+    formLayout->addRow("子网掩码:", m_statusNetmaskLabel);
+    formLayout->addRow("网关:", m_statusGatewayLabel);
+    formLayout->addRow("IP分配方式:", m_statusDhcpLabel);
+    formLayout->addRow("MAC地址:", m_statusMacLabel);
+    formLayout->addRow("信号强度:", m_statusSignalLabel);
+    
+    // 按钮区域
+    QHBoxLayout *buttonLayout = new QHBoxLayout();
+    m_refreshStatusButton = new QPushButton("刷新状态", this);
+    m_backStatusButton = new QPushButton("返回", this);
+    
+    // 设置按钮样式
+    QString buttonStyle = 
+        "QPushButton {"
+        "    font-size: 16px;"
+        "    font-weight: bold;"
+        "    border: none;"
+        "    border-radius: 8px;"
+        "    padding: 12px 24px;"
+        "    min-width: 120px;"
+        "}"
+        "QPushButton:hover {"
+        "    opacity: 0.9;"
+        "}";
+    
+    m_refreshStatusButton->setStyleSheet(buttonStyle + 
+        "QPushButton {"
+        "    background-color: #3498db;"
+        "    color: white;"
+        "}");
+    
+    m_backStatusButton->setStyleSheet(buttonStyle + 
+        "QPushButton {"
+        "    background-color: #e74c3c;"
+        "    color: white;"
+        "}");
+    
+    connect(m_refreshStatusButton, &QPushButton::clicked, this, &MainWindow::refreshNetworkStatus);
+    connect(m_backStatusButton, &QPushButton::clicked, this, &MainWindow::onShowCameraView);
+    
+    buttonLayout->addStretch();
+    buttonLayout->addWidget(m_refreshStatusButton);
+    buttonLayout->addWidget(m_backStatusButton);
+    
+    // 添加到主布局
+    mainLayout->addWidget(titleLabel);
+    mainLayout->addWidget(statusGroup);
+    mainLayout->addStretch();
+    mainLayout->addLayout(buttonLayout);
+    mainLayout->addStretch();
+    
+    m_stackedWidget->addWidget(m_networkStatusWidget);
+    
+    // 初始刷新网络状态
+    QTimer::singleShot(1000, this, &MainWindow::refreshNetworkStatus);
+}
+
+// 辅助函数：创建状态标签
+QLabel* MainWindow::createStatusLabel()
+{
+    QLabel *label = new QLabel("-", this);
+    label->setStyleSheet(
+        "QLabel {"
+        "    background-color: #ecf0f1;"
+        "    border: 2px solid #bdc3c7;"
+        "    border-radius: 8px;"
+        "    padding: 12px;"
+        "    min-width: 250px;"
+        "    font-size: 16px;"
+        "    font-weight: bold;"
+        "    color: #2c3e50;"
+        "}"
+    );
+    return label;
+}
+
+void MainWindow::onShowNetworkStatus()
+{
+    m_stackedWidget->setCurrentWidget(m_networkStatusWidget);
+    statusBar()->showMessage("网络状态界面");
+    refreshNetworkStatus(); // 刷新网络状态信息
+}
+
+void MainWindow::refreshNetworkStatus()
+{
+    if (!m_wifiManager) {
+        qDebug() << "Wi-Fi 管理器未初始化";
+        // 设置默认显示值
+        m_statusSsidLabel->setText("WiFi管理器未初始化");
+        m_statusIpLabel->setText("-");
+        m_statusNetmaskLabel->setText("-");
+        m_statusGatewayLabel->setText("-");
+        m_statusDhcpLabel->setText("-");
+        m_statusMacLabel->setText("-");
+        m_statusSignalLabel->setText("-");
+        return;
+    }
+    
+    qDebug() << "=== 开始刷新网络状态 ===";
+        // 强制刷新所有信息
+    m_wifiManager->refreshAllInfo();
+    
+    // 获取当前连接信息
+    QString currentSsid = m_wifiManager->getCurrentSsid();
+    // 如果主要方法失败，尝试备用方法
+    if (currentSsid.isEmpty()) {
+        currentSsid = m_wifiManager->getCurrentSsidFromActiveConnection();
+        qDebug() << "使用备用方法获取SSID:" << currentSsid;
+    }
+    QString ipAddress = m_wifiManager->getIpAddress();
+    QString netmask = m_wifiManager->getNetmask();
+    QString gateway = m_wifiManager->getGateway();
+    bool isDhcp = m_wifiManager->isUsingDhcp();
+    
+    // 获取MAC地址和信号强度
+    QString macAddress = getMacAddress();
+    QString signalStrength = getSignalStrength();
+    
+    qDebug() << "获取到的网络状态:";
+    qDebug() << "  SSID:" << currentSsid;
+    qDebug() << "  IP:" << ipAddress;
+    qDebug() << "  掩码:" << netmask;
+    qDebug() << "  网关:" << gateway;
+    qDebug() << "  DHCP:" << isDhcp;
+    qDebug() << "  MAC:" << macAddress;
+    qDebug() << "  信号:" << signalStrength;
+    
+    // 更新显示
+    if (currentSsid.isEmpty()) {
+        m_statusSsidLabel->setText("未连接");
+        m_statusSsidLabel->setStyleSheet(
+            "QLabel {"
+            "    background-color: #ecf0f1;"
+            "    border: 2px solid #bdc3c7;"
+            "    border-radius: 8px;"
+            "    padding: 12px;"
+            "    min-width: 250px;"
+            "    font-size: 16px;"
+            "    font-weight: bold;"
+            "    color: #e74c3c;"  // 红色表示未连接
+            "}"
+        );
+    } else {
+        m_statusSsidLabel->setText(currentSsid);
+        m_statusSsidLabel->setStyleSheet(
+            "QLabel {"
+            "    background-color: #ecf0f1;"
+            "    border: 2px solid #bdc3c7;"
+            "    border-radius: 8px;"
+            "    padding: 12px;"
+            "    min-width: 250px;"
+            "    font-size: 16px;"
+            "    font-weight: bold;"
+            "    color: #27ae60;"  // 绿色表示已连接
+            "}"
+        );
+    }
+    
+    // 设置其他标签的文本，如果为空则显示"未获取"
+    auto setLabelText = [](QLabel* label, const QString& text) {
+        if (text.isEmpty()) {
+            label->setText("未获取");
+            label->setStyleSheet(
+                "QLabel {"
+                "    background-color: #ecf0f1;"
+                "    border: 2px solid #bdc3c7;"
+                "    border-radius: 8px;"
+                "    padding: 12px;"
+                "    min-width: 250px;"
+                "    font-size: 16px;"
+                "    font-weight: bold;"
+                "    color: #95a5a6;"  // 灰色表示未获取
+                "}"
+            );
+        } else {
+            label->setText(text);
+            label->setStyleSheet(
+                "QLabel {"
+                "    background-color: #ecf0f1;"
+                "    border: 2px solid #bdc3c7;"
+                "    border-radius: 8px;"
+                "    padding: 12px;"
+                "    min-width: 250px;"
+                "    font-size: 16px;"
+                "    font-weight: bold;"
+                "    color: #2c3e50;"  // 正常颜色
+                "}"
+            );
+        }
+    };
+    
+    setLabelText(m_statusIpLabel, ipAddress);
+    setLabelText(m_statusNetmaskLabel, netmask);
+    setLabelText(m_statusGatewayLabel, gateway);
+    
+    // DHCP状态特殊处理
+    if (isDhcp) {
+        m_statusDhcpLabel->setText("DHCP自动分配");
+        m_statusDhcpLabel->setStyleSheet(
+            "QLabel {"
+            "    background-color: #d4edda;"
+            "    border: 2px solid #c3e6cb;"
+            "    border-radius: 8px;"
+            "    padding: 12px;"
+            "    min-width: 250px;"
+            "    font-size: 16px;"
+            "    font-weight: bold;"
+            "    color: #155724;"
+            "}"
+        );
+    } else {
+        m_statusDhcpLabel->setText("静态IP");
+        m_statusDhcpLabel->setStyleSheet(
+            "QLabel {"
+            "    background-color: #fff3cd;"
+            "    border: 2px solid #ffeaa7;"
+            "    border-radius: 8px;"
+            "    padding: 12px;"
+            "    min-width: 250px;"
+            "    font-size: 16px;"
+            "    font-weight: bold;"
+            "    color: #856404;"
+            "}"
+        );
+    }
+    
+    setLabelText(m_statusMacLabel, macAddress);
+    setLabelText(m_statusSignalLabel, signalStrength);
+    
+    qDebug() << "=== 网络状态刷新完成 ===";
+}
+
+// 获取MAC地址
+QString MainWindow::getMacAddress()
+{
+    QList<QNetworkInterface> interfaces = QNetworkInterface::allInterfaces();
+    for (const QNetworkInterface &interface : interfaces) {
+        // 查找无线网卡
+        if (interface.name().startsWith("wlan") || 
+            interface.name().startsWith("wl") || 
+            interface.type() == QNetworkInterface::Wifi) {
+            
+            QString mac = interface.hardwareAddress();
+            if (!mac.isEmpty() && mac != "00:00:00:00:00:00") {
+                qDebug() << "找到无线网卡:" << interface.name() << "MAC:" << mac;
+                return mac;
+            }
+        }
+    }
+    
+    // 备选方案：使用ip命令获取
+    QProcess process;
+    process.start("ip", {"link", "show"});
+    process.waitForFinished(3000);
+    QString output = process.readAllStandardOutput();
+    
+    QStringList lines = output.split('\n');
+    for (const QString &line : lines) {
+        if (line.contains("wlan") || line.contains("wl")) {
+            QRegExp macRegex("([0-9a-fA-F]{2}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2})");
+            if (macRegex.indexIn(line) != -1) {
+                QString mac = macRegex.cap(1);
+                qDebug() << "通过ip命令找到MAC:" << mac;
+                return mac;
+            }
+        }
+    }
+    
+    qDebug() << "未找到MAC地址";
+    return "";
+}
+
+QString MainWindow::getSignalStrength()
+{
+    if (!m_wifiManager) {
+        return "未知";
+    }
+    
+    // 检查是否有连接
+    QString currentSsid = m_wifiManager->getCurrentSsid();
+    if (currentSsid.isEmpty()) {
+        // 即使SSID为空，如果有IP地址也说明有连接
+        QString ipAddress = m_wifiManager->getIpAddress();
+        if (!ipAddress.isEmpty() && ipAddress != "未获取") {
+            return "信号未知"; // 有连接但无法获取SSID
+        }
+        return "无连接";
+    }
+    
+    // 尝试从接入点列表中获取信号强度
+    QList<AccessPoint> accessPoints = m_wifiManager->getAccessPoints();
+    for (const AccessPoint &ap : accessPoints) {
+        if (ap.ssid == currentSsid) {
+            // 根据信号强度值返回描述
+            if (ap.strength >= 80) return "极好(" + QString::number(ap.strength) + "%)";
+            else if (ap.strength >= 60) return "良好(" + QString::number(ap.strength) + "%)";
+            else if (ap.strength >= 40) return "一般(" + QString::number(ap.strength) + "%)";
+            else if (ap.strength >= 20) return "较差(" + QString::number(ap.strength) + "%)";
+            else return "极差(" + QString::number(ap.strength) + "%)";
+        }
+    }
+    
+    // 备选方案：使用iwconfig命令
+    QProcess process;
+    process.start("iwconfig", {"wlan0"});
+    process.waitForFinished(3000);
+    QString output = process.readAllStandardOutput();
+    
+    if (output.contains("Signal level")) {
+        QRegExp signalRegex("Signal level=(-?\\d+) dBm");
+        if (signalRegex.indexIn(output) != -1) {
+            int signalLevel = signalRegex.cap(1).toInt();
+            // 将dBm转换为百分比（近似）
+            int percentage = qMax(0, qMin(100, (signalLevel + 100) * 2));
+            return QString("%1%").arg(percentage);
+        }
+    }
+    
+    return "信号未知";
+}
+
+void MainWindow::onShowWifiSettings()
+{
+    m_stackedWidget->setCurrentWidget(m_wifiWidget);
+    statusBar()->showMessage("网络设置界面");
+    updateCurrentWifiInfo(""); // 每次进入都刷新
+    refreshWifiList();
+    refreshNetworkStatus(); // 新增：刷新网络状态显示
+}
+
+void MainWindow::updateCurrentWifiInfo(const QString &state)
+{
+    Q_UNUSED(state)
+    
+    if (!m_wifiManager) {
+        qDebug() << "Wi-Fi 管理器未初始化";
+        return;
+    }
+    
+    // 获取当前活动连接信息
+    ConnectionInfo info = m_wifiManager->getActiveConnectionInfo();
+
+    if (info.uuid.isEmpty()) {
+        // 未连接
+        m_wifiNameEdit->setText("未连接");
+        m_passwordEdit->clear();
+        m_ipEdit->clear();
+        m_netmaskEdit->clear();
+        m_gatewayEdit->clear();
+        m_dhcpCheckBox->setChecked(true);
+        m_ipEdit->setEnabled(false);
+        m_netmaskEdit->setEnabled(false);
+        m_gatewayEdit->setEnabled(false);
+    } else {
+        // 设置 Wi-Fi 名称
+        m_wifiNameEdit->setText(info.name);
+
+        // 获取 IP 地址信息
+        QString ip = m_wifiManager->getIpAddress();
+        QString netmask = m_wifiManager->getNetmask();
+        QString gateway = m_wifiManager->getGateway();
+
+        m_ipEdit->setText(ip);
+        m_netmaskEdit->setText(netmask);
+        m_gatewayEdit->setText(gateway);
+
+        // 根据连接类型设置 DHCP 复选框
+        bool isDhcp = m_wifiManager->isUsingDhcp();
+        m_dhcpCheckBox->setChecked(isDhcp);
+        m_ipEdit->setEnabled(!isDhcp);
+        m_netmaskEdit->setEnabled(!isDhcp);
+        m_gatewayEdit->setEnabled(!isDhcp);
+    }
 }
