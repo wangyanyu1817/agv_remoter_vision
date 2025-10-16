@@ -107,8 +107,8 @@ private:
     void applyWifiSettings();
 
     // 新增：辅助方法声明
-    QString getMacAddress();
-    QString getSignalStrength();
+    // QString getMacAddress();
+    // QString getSignalStrength();
     QLabel* createStatusLabel();
     // QLabel* createStatusLabel(const QString &text);
     void setupVirtualKeyboard();  // 新增：设置虚拟键盘

@@ -58,14 +58,16 @@ public:
     bool isWifiConnected() const;
     QString getConnectionState() const;
 
-    QString getCurrentSsid() const;           // 获取当前连接的 SSID
     QString getIpAddress() const;
     QString getNetmask() const;
     QString getGateway() const;
     bool isUsingDhcp() const;
 
     void refreshAllInfo();  // 强制刷新所有信息
-        QString getCurrentSsidFromActiveConnection(); // 备用方法
+
+    QString getCurrentSsid();
+    QString getSignalStrength();
+    QString getMacAddress();  // 新增：获取MAC地址
 
 signals:
     void scanFinished(bool success);
@@ -123,6 +125,13 @@ private:
     void getNetworkInfoFromRoute();
     void getNetworkInfoFromIpCommand();
 
+    QString getSsidFromActiveConnection(const QString &connectionPath);
+    QString getSsidFromPrimaryConnection();
+    QString getSsidFromConnectionSettings();
+    QString getSsidFromConnectionSettingsPath(const QString &settingsPath);
+
+    QString getSignalStrengthFromAccessPoint(const QString &apPath);
+    QString formatSignalStrength(int strength);
 };
 
 #endif // WIFIMANAGER_DBUS_H

@@ -122,7 +122,7 @@ void MainWindow::setupWifiView()
     m_wifiList = new QListWidget(this);
     m_wifiList->setStyleSheet("QListWidget { font-size: 14px; }");
     m_wifiList->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-        m_wifiList->setMaximumHeight(120); // 限制列表高度
+        // m_wifiList->setMaximumHeight(120); // 限制列表高度
     connect(m_wifiList, &QListWidget::itemClicked, this, &MainWindow::onWifiListClicked);
     
     QHBoxLayout *wifiButtonLayout = new QHBoxLayout();
@@ -717,19 +717,14 @@ void MainWindow::refreshNetworkStatus()
     
     // 获取当前连接信息
     QString currentSsid = m_wifiManager->getCurrentSsid();
-    // 如果主要方法失败，尝试备用方法
-    if (currentSsid.isEmpty()) {
-        currentSsid = m_wifiManager->getCurrentSsidFromActiveConnection();
-        qDebug() << "使用备用方法获取SSID:" << currentSsid;
-    }
     QString ipAddress = m_wifiManager->getIpAddress();
     QString netmask = m_wifiManager->getNetmask();
     QString gateway = m_wifiManager->getGateway();
     bool isDhcp = m_wifiManager->isUsingDhcp();
     
     // 获取MAC地址和信号强度
-    QString macAddress = getMacAddress();
-    QString signalStrength = getSignalStrength();
+    QString macAddress = m_wifiManager->getMacAddress();
+    QString signalStrength = m_wifiManager->getSignalStrength();
     
     qDebug() << "获取到的网络状态:";
     qDebug() << "  SSID:" << currentSsid;
@@ -845,94 +840,94 @@ void MainWindow::refreshNetworkStatus()
     qDebug() << "=== 网络状态刷新完成 ===";
 }
 
-// 获取MAC地址
-QString MainWindow::getMacAddress()
-{
-    QList<QNetworkInterface> interfaces = QNetworkInterface::allInterfaces();
-    for (const QNetworkInterface &interface : interfaces) {
-        // 查找无线网卡
-        if (interface.name().startsWith("wlan") || 
-            interface.name().startsWith("wl") || 
-            interface.type() == QNetworkInterface::Wifi) {
+// // 获取MAC地址
+// QString MainWindow::getMacAddress()
+// {
+//     QList<QNetworkInterface> interfaces = QNetworkInterface::allInterfaces();
+//     for (const QNetworkInterface &interface : interfaces) {
+//         // 查找无线网卡
+//         if (interface.name().startsWith("wlan") || 
+//             interface.name().startsWith("wl") || 
+//             interface.type() == QNetworkInterface::Wifi) {
             
-            QString mac = interface.hardwareAddress();
-            if (!mac.isEmpty() && mac != "00:00:00:00:00:00") {
-                qDebug() << "找到无线网卡:" << interface.name() << "MAC:" << mac;
-                return mac;
-            }
-        }
-    }
+//             QString mac = interface.hardwareAddress();
+//             if (!mac.isEmpty() && mac != "00:00:00:00:00:00") {
+//                 qDebug() << "找到无线网卡:" << interface.name() << "MAC:" << mac;
+//                 return mac;
+//             }
+//         }
+//     }
     
-    // 备选方案：使用ip命令获取
-    QProcess process;
-    process.start("ip", {"link", "show"});
-    process.waitForFinished(3000);
-    QString output = process.readAllStandardOutput();
+//     // 备选方案：使用ip命令获取
+//     QProcess process;
+//     process.start("ip", {"link", "show"});
+//     process.waitForFinished(3000);
+//     QString output = process.readAllStandardOutput();
     
-    QStringList lines = output.split('\n');
-    for (const QString &line : lines) {
-        if (line.contains("wlan") || line.contains("wl")) {
-            QRegExp macRegex("([0-9a-fA-F]{2}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2})");
-            if (macRegex.indexIn(line) != -1) {
-                QString mac = macRegex.cap(1);
-                qDebug() << "通过ip命令找到MAC:" << mac;
-                return mac;
-            }
-        }
-    }
+//     QStringList lines = output.split('\n');
+//     for (const QString &line : lines) {
+//         if (line.contains("wlan") || line.contains("wl")) {
+//             QRegExp macRegex("([0-9a-fA-F]{2}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2})");
+//             if (macRegex.indexIn(line) != -1) {
+//                 QString mac = macRegex.cap(1);
+//                 qDebug() << "通过ip命令找到MAC:" << mac;
+//                 return mac;
+//             }
+//         }
+//     }
     
-    qDebug() << "未找到MAC地址";
-    return "";
-}
+//     qDebug() << "未找到MAC地址";
+//     return "";
+// }
 
-QString MainWindow::getSignalStrength()
-{
-    if (!m_wifiManager) {
-        return "未知";
-    }
+// QString MainWindow::getSignalStrength()
+// {
+//     if (!m_wifiManager) {
+//         return "未知";
+//     }
     
-    // 检查是否有连接
-    QString currentSsid = m_wifiManager->getCurrentSsid();
-    if (currentSsid.isEmpty()) {
-        // 即使SSID为空，如果有IP地址也说明有连接
-        QString ipAddress = m_wifiManager->getIpAddress();
-        if (!ipAddress.isEmpty() && ipAddress != "未获取") {
-            return "信号未知"; // 有连接但无法获取SSID
-        }
-        return "无连接";
-    }
+//     // 检查是否有连接
+//     QString currentSsid = m_wifiManager->getCurrentSsid();
+//     if (currentSsid.isEmpty()) {
+//         // 即使SSID为空，如果有IP地址也说明有连接
+//         QString ipAddress = m_wifiManager->getIpAddress();
+//         if (!ipAddress.isEmpty() && ipAddress != "未获取") {
+//             return "信号未知"; // 有连接但无法获取SSID
+//         }
+//         return "无连接";
+//     }
     
-    // 尝试从接入点列表中获取信号强度
-    QList<AccessPoint> accessPoints = m_wifiManager->getAccessPoints();
-    for (const AccessPoint &ap : accessPoints) {
-        if (ap.ssid == currentSsid) {
-            // 根据信号强度值返回描述
-            if (ap.strength >= 80) return "极好(" + QString::number(ap.strength) + "%)";
-            else if (ap.strength >= 60) return "良好(" + QString::number(ap.strength) + "%)";
-            else if (ap.strength >= 40) return "一般(" + QString::number(ap.strength) + "%)";
-            else if (ap.strength >= 20) return "较差(" + QString::number(ap.strength) + "%)";
-            else return "极差(" + QString::number(ap.strength) + "%)";
-        }
-    }
+//     // 尝试从接入点列表中获取信号强度
+//     QList<AccessPoint> accessPoints = m_wifiManager->getAccessPoints();
+//     for (const AccessPoint &ap : accessPoints) {
+//         if (ap.ssid == currentSsid) {
+//             // 根据信号强度值返回描述
+//             if (ap.strength >= 80) return "极好(" + QString::number(ap.strength) + "%)";
+//             else if (ap.strength >= 60) return "良好(" + QString::number(ap.strength) + "%)";
+//             else if (ap.strength >= 40) return "一般(" + QString::number(ap.strength) + "%)";
+//             else if (ap.strength >= 20) return "较差(" + QString::number(ap.strength) + "%)";
+//             else return "极差(" + QString::number(ap.strength) + "%)";
+//         }
+//     }
     
-    // 备选方案：使用iwconfig命令
-    QProcess process;
-    process.start("iwconfig", {"wlan0"});
-    process.waitForFinished(3000);
-    QString output = process.readAllStandardOutput();
+//     // 备选方案：使用iwconfig命令
+//     QProcess process;
+//     process.start("iwconfig", {"wlan0"});
+//     process.waitForFinished(3000);
+//     QString output = process.readAllStandardOutput();
     
-    if (output.contains("Signal level")) {
-        QRegExp signalRegex("Signal level=(-?\\d+) dBm");
-        if (signalRegex.indexIn(output) != -1) {
-            int signalLevel = signalRegex.cap(1).toInt();
-            // 将dBm转换为百分比（近似）
-            int percentage = qMax(0, qMin(100, (signalLevel + 100) * 2));
-            return QString("%1%").arg(percentage);
-        }
-    }
+//     if (output.contains("Signal level")) {
+//         QRegExp signalRegex("Signal level=(-?\\d+) dBm");
+//         if (signalRegex.indexIn(output) != -1) {
+//             int signalLevel = signalRegex.cap(1).toInt();
+//             // 将dBm转换为百分比（近似）
+//             int percentage = qMax(0, qMin(100, (signalLevel + 100) * 2));
+//             return QString("%1%").arg(percentage);
+//         }
+//     }
     
-    return "信号未知";
-}
+//     return "信号未知";
+// }
 
 void MainWindow::onShowWifiSettings()
 {

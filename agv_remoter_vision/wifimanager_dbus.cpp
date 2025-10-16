@@ -97,6 +97,8 @@ bool WifiManagerDBus::getWifiDevice()
     }
 
     QList<QDBusObjectPath> devices = reply.value();
+    qDebug() << "找到" << devices.size() << "个网络设备";
+    
     for (const QDBusObjectPath &devicePath : devices) {
         QDBusInterface deviceInterface(
             "org.freedesktop.NetworkManager",
@@ -105,29 +107,48 @@ bool WifiManagerDBus::getWifiDevice()
             m_bus
         );
 
+        if (!deviceInterface.isValid()) {
+            continue;
+        }
+
+        // 获取设备类型和接口名
         int deviceType = deviceInterface.property("DeviceType").toInt();
+        QString interfaceName = deviceInterface.property("Interface").toString();
+        
+        qDebug() << "检查设备:" << devicePath.path() << "类型:" << deviceType << "接口:" << interfaceName;
+        
         if (deviceType == 2) { // NM_DEVICE_TYPE_WIFI
             m_wifiDevicePath = devicePath.path();
+            qDebug() << "找到WiFi设备:" << m_wifiDevicePath << "接口:" << interfaceName;
             
-            // 创建设备接口
-            m_deviceInterface = new QDBusInterface(
-                "org.freedesktop.NetworkManager",
-                m_wifiDevicePath,
-                "org.freedesktop.NetworkManager.Device.Wireless",
-                m_bus,
-                this
-            );
-            
-            // 连接设备信号
-            connect(m_deviceInterface, SIGNAL(AccessPointAdded(QDBusObjectPath)),
-                    this, SLOT(onAccessPointAdded(QDBusObjectPath)));
-            connect(m_deviceInterface, SIGNAL(AccessPointRemoved(QDBusObjectPath)),
-                    this, SLOT(onAccessPointRemoved(QDBusObjectPath)));
-            
+            // 创建设备接口（用于信号监听）
+            if (!m_deviceInterface) {
+                m_deviceInterface = new QDBusInterface(
+                    "org.freedesktop.NetworkManager",
+                    m_wifiDevicePath,
+                    "org.freedesktop.NetworkManager.Device.Wireless",
+                    m_bus,
+                    this
+                );
+                
+                if (m_deviceInterface->isValid()) {
+                    // 连接设备信号
+                    connect(m_deviceInterface, SIGNAL(AccessPointAdded(QDBusObjectPath)),
+                            this, SLOT(onAccessPointAdded(QDBusObjectPath)));
+                    connect(m_deviceInterface, SIGNAL(AccessPointRemoved(QDBusObjectPath)),
+                            this, SLOT(onAccessPointRemoved(QDBusObjectPath)));
+                    qDebug() << "WiFi设备接口创建成功";
+                } else {
+                    qDebug() << "WiFi设备接口创建失败，但设备路径有效";
+                    delete m_deviceInterface;
+                    m_deviceInterface = nullptr;
+                }
+            }
             return true;
         }
     }
 
+    qDebug() << "未找到可用的WiFi设备";
     return false;
 }
 
@@ -475,7 +496,7 @@ bool WifiManagerDBus::configureDhcp(const QString &connectionUuid)
     settings["ipv4"] = ipv4Settings;
 
     // 更新连接设置
-    return updateConnectionSettings(connectionUuid, settings);
+    // return updateConnectionSettings(connectionUuid, settings);
 }
 
 bool WifiManagerDBus::configureStaticIp(const QString &connectionUuid, const QString &ip, 
@@ -537,34 +558,57 @@ bool WifiManagerDBus::configureStaticIp(const QString &connectionUuid, const QSt
     settings["ipv4"] = ipv4Settings;
 
     // 更新连接设置
-    return updateConnectionSettings(connectionUuid, settings);
+    // return updateConnectionSettings(connectionUuid, settings);
 }
 
 void WifiManagerDBus::updateConnectionSettings()
 {
     if (m_activeConnectionPath.isEmpty()) {
-        m_ipv4Method = "";
+        m_ipv4Method = "auto"; // 默认设为auto
+        qDebug() << "updateConnectionSettings: 无活动连接，默认设为auto";
         return;
     }
 
-    // 获取活动连接的UUID
+    qDebug() << "updateConnectionSettings: 开始更新连接设置，活动连接路径:" << m_activeConnectionPath;
+
+    // 获取活动连接的连接设置路径
     QDBusInterface activeInterface(
         "org.freedesktop.NetworkManager",
         m_activeConnectionPath,
-        "org.freedesktop.NetworkManager.Connection.Active",
+        "org.freedesktop.DBus.Properties",
         m_bus
     );
 
     if (!activeInterface.isValid()) {
+        qDebug() << "updateConnectionSettings: 活动连接接口无效";
+        m_ipv4Method = "auto";
         return;
     }
 
-    QDBusObjectPath connectionPath = activeInterface.property("Connection").value<QDBusObjectPath>();
-    QString connectionUuid = getConnectionUuidByPath(connectionPath.path());
+    // 获取连接设置路径
+    QDBusMessage connectionMessage = QDBusMessage::createMethodCall(
+        "org.freedesktop.NetworkManager",
+        m_activeConnectionPath,
+        "org.freedesktop.DBus.Properties",
+        "Get"
+    );
+    connectionMessage << "org.freedesktop.NetworkManager.Connection.Active" << "Connection";
     
-    if (connectionUuid.isEmpty()) {
+    QDBusReply<QDBusVariant> connectionReply = m_bus.call(connectionMessage);
+    if (!connectionReply.isValid()) {
+        qDebug() << "updateConnectionSettings: 获取连接路径失败:" << connectionReply.error().message();
+        m_ipv4Method = "auto";
         return;
     }
+
+    QDBusObjectPath connectionPath = connectionReply.value().variant().value<QDBusObjectPath>();
+    if (connectionPath.path().isEmpty()) {
+        qDebug() << "updateConnectionSettings: 连接路径为空";
+        m_ipv4Method = "auto";
+        return;
+    }
+
+    qDebug() << "updateConnectionSettings: 连接设置路径:" << connectionPath.path();
 
     // 获取连接设置
     QDBusMessage getSettingsMsg = QDBusMessage::createMethodCall(
@@ -574,49 +618,42 @@ void WifiManagerDBus::updateConnectionSettings()
         "GetSettings"
     );
 
-    QDBusReply<QVariantMap> reply = m_bus.call(getSettingsMsg);
-    if (!reply.isValid()) {
+    QDBusReply<QDBusVariant> settingsReply = m_bus.call(getSettingsMsg);
+    if (!settingsReply.isValid()) {
+        qDebug() << "updateConnectionSettings: 获取设置失败:" << settingsReply.error().message();
+        m_ipv4Method = "auto";
         return;
     }
 
-    QVariantMap settings = reply.value();
+    // 正确处理 a{sa{sv}} 数据结构
+    QDBusArgument dbusArg = settingsReply.value().variant().value<QDBusArgument>();
+    QVariantMap settings;
+    dbusArg >> settings;
     
+    qDebug() << "updateConnectionSettings: 设置键:" << settings.keys();
+
     // 提取IPv4方法
     if (settings.contains("ipv4")) {
-        QVariantMap ipv4Settings = settings["ipv4"].toMap();
-        m_ipv4Method = ipv4Settings["method"].toString();
+        QVariant ipv4Variant = settings["ipv4"];
+        QDBusArgument ipv4Arg = ipv4Variant.value<QDBusArgument>();
+        QVariantMap ipv4Settings;
+        ipv4Arg >> ipv4Settings;
+        
+        qDebug() << "updateConnectionSettings: IPv4设置键:" << ipv4Settings.keys();
+        
+        if (ipv4Settings.contains("method")) {
+            m_ipv4Method = ipv4Settings["method"].toString();
+            qDebug() << "updateConnectionSettings: 找到IP分配方式:" << m_ipv4Method;
+        } else {
+            m_ipv4Method = "auto";
+            qDebug() << "updateConnectionSettings: 未找到method字段，默认设为auto";
+        }
     } else {
-        m_ipv4Method = "auto"; // 默认
+        m_ipv4Method = "auto";
+        qDebug() << "updateConnectionSettings: 未找到ipv4字段，默认设为auto";
     }
-}
-
-bool WifiManagerDBus::updateConnectionSettings(const QString &connectionUuid, const QVariantMap &newSettings)
-{
-    QDBusObjectPath connectionPath = getConnectionPathByUuid(connectionUuid);
-    if (connectionPath.path().isEmpty()) {
-        return false;
-    }
-
-    // 更新连接设置
-    QDBusMessage updateMsg = QDBusMessage::createMethodCall(
-        "org.freedesktop.NetworkManager",
-        connectionPath.path(),
-        "org.freedesktop.NetworkManager.Settings.Connection",
-        "Update"
-    );
-
-    updateMsg << QVariant::fromValue(newSettings);
-
-    QDBusReply<void> updateReply = m_bus.call(updateMsg);
-    if (!updateReply.isValid()) {
-        qDebug() << "更新连接设置失败:" << updateReply.error().message();
-        emit errorOccurred("更新连接设置失败: " + updateReply.error().message());
-        return false;
-    }
-
-    // 重新激活连接使新设置生效
-    QDBusObjectPath devicePath(m_wifiDevicePath);
-    return activateConnection(connectionPath, devicePath);
+    
+    qDebug() << "updateConnectionSettings: 最终IP分配方式:" << m_ipv4Method;
 }
 
 QDBusObjectPath WifiManagerDBus::getConnectionPathByUuid(const QString &uuid) const 
@@ -841,127 +878,7 @@ void WifiManagerDBus::onAccessPointRemoved(const QDBusObjectPath &path)
     qDebug() << "接入点已移除:" << path.path();
     emit accessPointRemoved(path);
 }
-QString WifiManagerDBus::getCurrentSsid() const
-{
-    if (m_activeConnectionPath.isEmpty()) {
-        qDebug() << "getCurrentSsid: 无活动连接路径";
-        return "";
-    }
 
-    // 直接通过活动连接获取连接信息
-    QDBusInterface activeInterface(
-        "org.freedesktop.NetworkManager",
-        m_activeConnectionPath,
-        "org.freedesktop.NetworkManager.Connection.Active",
-        m_bus
-    );
-
-    if (!activeInterface.isValid()) {
-        qDebug() << "getCurrentSsid: 活动连接接口无效";
-        return "";
-    }
-
-    // 获取连接路径
-    QDBusObjectPath connectionPath = activeInterface.property("Connection").value<QDBusObjectPath>();
-    if (connectionPath.path().isEmpty()) {
-        qDebug() << "getCurrentSsid: 连接路径为空";
-        return "";
-    }
-
-    qDebug() << "getCurrentSsid: 连接路径:" << connectionPath.path();
-
-    // 直接获取连接设置
-    QDBusInterface connectionInterface(
-        "org.freedesktop.NetworkManager",
-        connectionPath.path(),
-        "org.freedesktop.NetworkManager.Settings.Connection",
-        m_bus
-    );
-
-    QDBusMessage getSettingsMsg = QDBusMessage::createMethodCall(
-        "org.freedesktop.NetworkManager",
-        connectionPath.path(),
-        "org.freedesktop.NetworkManager.Settings.Connection",
-        "GetSettings"
-    );
-
-    QDBusReply<QVariantMap> reply = m_bus.call(getSettingsMsg);
-    if (!reply.isValid()) {
-        qDebug() << "getCurrentSsid: 获取设置失败:" << reply.error().message();
-        return "";
-    }
-
-    QVariantMap settings = reply.value();
-    qDebug() << "getCurrentSsid: 设置键:" << settings.keys();
-
-    if (settings.contains("802-11-wireless")) {
-        QVariantMap wireless = settings["802-11-wireless"].toMap();
-        qDebug() << "getCurrentSsid: 无线设置:" << wireless.keys();
-        
-        if (wireless.contains("ssid")) {
-            QByteArray ssidBytes = wireless["ssid"].toByteArray();
-            QString ssid = QString::fromUtf8(ssidBytes);
-            qDebug() << "getCurrentSsid: 找到SSID:" << ssid;
-            return ssid;
-        } else {
-            qDebug() << "getCurrentSsid: 无线设置中未找到ssid字段";
-        }
-    } else {
-        qDebug() << "getCurrentSsid: 设置中未找到802-11-wireless字段";
-        
-        // 尝试其他可能的字段名
-        if (settings.contains("wifi")) {
-            qDebug() << "getCurrentSsid: 找到wifi字段";
-            QVariantMap wifi = settings["wifi"].toMap();
-            if (wifi.contains("ssid")) {
-                QByteArray ssidBytes = wifi["ssid"].toByteArray();
-                QString ssid = QString::fromUtf8(ssidBytes);
-                qDebug() << "getCurrentSsid: 从wifi字段找到SSID:" << ssid;
-                return ssid;
-            }
-        }
-    }
-    
-    qDebug() << "getCurrentSsid: 未找到SSID信息";
-    return "";
-}
-
-QString WifiManagerDBus::getCurrentSsidFromActiveConnection()
-{
-    if (m_activeConnectionPath.isEmpty()) {
-        return "";
-    }
-
-    // 方法2：通过活动连接的特定属性获取SSID
-    QDBusInterface activeInterface(
-        "org.freedesktop.NetworkManager",
-        m_activeConnectionPath,
-        "org.freedesktop.DBus.Properties",
-        m_bus
-    );
-
-    QDBusMessage message = QDBusMessage::createMethodCall(
-        "org.freedesktop.NetworkManager",
-        m_activeConnectionPath,
-        "org.freedesktop.DBus.Properties",
-        "Get"
-    );
-    
-    message << "org.freedesktop.NetworkManager.Connection.Active" << "Id";
-
-    QDBusReply<QDBusVariant> reply = m_bus.call(message);
-    if (reply.isValid()) {
-        QString connectionName = reply.value().variant().toString();
-        qDebug() << "getCurrentSsidFromActiveConnection: 连接名称:" << connectionName;
-        
-        // 如果连接名称看起来像SSID，直接返回
-        if (!connectionName.isEmpty() && connectionName != "Wired connection") {
-            return connectionName;
-        }
-    }
-
-    return "";
-}
 
 void WifiManagerDBus::updateIp4Config()
 {
@@ -971,7 +888,77 @@ void WifiManagerDBus::updateIp4Config()
     m_gateway.clear();
     m_dnsList.clear();
 
-    // 直接使用系统命令，避免D-Bus复杂性
+    if (m_activeConnectionPath.isEmpty()) {
+        qDebug() << "updateIp4Config: 无活动连接，使用系统信息";
+        updateNetworkInfoFromSystem();
+        return;
+    }
+
+    // 方法1: 从D-Bus IP4配置获取
+    QDBusInterface activeInterface(
+        "org.freedesktop.NetworkManager",
+        m_activeConnectionPath,
+        "org.freedesktop.NetworkManager.Connection.Active",
+        m_bus
+    );
+
+    if (activeInterface.isValid()) {
+        QDBusReply<QDBusObjectPath> ip4ConfigReply = activeInterface.call("Get", 
+                                                                        "org.freedesktop.NetworkManager.Connection.Active", 
+                                                                        "Ip4Config");
+        if (ip4ConfigReply.isValid()) {
+            QDBusObjectPath ip4ConfigPath = ip4ConfigReply.value();
+            if (!ip4ConfigPath.path().isEmpty() && ip4ConfigPath.path() != "/") {
+                qDebug() << "updateIp4Config: IP4配置路径:" << ip4ConfigPath.path();
+                
+                QDBusInterface ip4Interface(
+                    "org.freedesktop.NetworkManager",
+                    ip4ConfigPath.path(),
+                    "org.freedesktop.NetworkManager.IP4Config",
+                    m_bus
+                );
+
+                // 获取地址信息
+                QDBusReply<QList<uint>> addressesReply = ip4Interface.call("Get", 
+                                                                         "org.freedesktop.NetworkManager.IP4Config", 
+                                                                         "Addresses");
+                if (addressesReply.isValid()) {
+                    QList<uint> addresses = addressesReply.value();
+                    if (!addresses.isEmpty() && addresses.size() >= 3) {
+                        // 转换IP地址 (大端序)
+                        uint ip = addresses[0];
+                        m_ipAddress = QString("%1.%2.%3.%4")
+                                     .arg((ip >> 24) & 0xFF)
+                                     .arg((ip >> 16) & 0xFF)
+                                     .arg((ip >> 8) & 0xFF)
+                                     .arg(ip & 0xFF);
+                        
+                        // 转换子网掩码前缀
+                        uint prefix = addresses[1];
+                        m_netmask = prefixToNetmask(prefix);
+                        
+                        qDebug() << "updateIp4Config: 从D-Bus获取IP:" << m_ipAddress << "掩码:" << m_netmask;
+                    }
+                }
+
+                // 获取网关
+                QDBusReply<QString> gatewayReply = ip4Interface.call("Get", 
+                                                                   "org.freedesktop.NetworkManager.IP4Config", 
+                                                                   "Gateway");
+                if (gatewayReply.isValid()) {
+                    m_gateway = gatewayReply.value();
+                    qDebug() << "updateIp4Config: 从D-Bus获取网关:" << m_gateway;
+                }
+                
+                if (!m_ipAddress.isEmpty() && !m_gateway.isEmpty()) {
+                    return; // 成功从D-Bus获取，直接返回
+                }
+            }
+        }
+    }
+
+    // 方法2: 使用系统命令作为备选
+    qDebug() << "updateIp4Config: D-Bus获取失败，使用系统信息";
     updateNetworkInfoFromSystem();
 }
 
@@ -1050,129 +1037,6 @@ void WifiManagerDBus::getNetworkInfoFromIpCommand()
     }
 }
 
-// void WifiManagerDBus::updateIp4Config()
-// {
-//     // 重置缓存
-//     m_ipAddress.clear();
-//     m_netmask.clear();
-//     m_gateway.clear();
-//     m_dnsList.clear();
-
-//     if (m_activeConnectionPath.isEmpty()) {
-//         return;
-//     }
-
-//     QDBusInterface activeInterface(
-//         "org.freedesktop.NetworkManager",
-//         m_activeConnectionPath,
-//         "org.freedesktop.NetworkManager.Connection.Active",
-//         m_bus
-//     );
-
-//     if (!activeInterface.isValid()) {
-//         qDebug() << "updateIp4Config: ActiveConnection 接口无效";
-//         return;
-//     }
-
-//     // 获取 Ip4Config 路径
-//     QDBusMessage call = QDBusMessage::createMethodCall(
-//         "org.freedesktop.NetworkManager",
-//         m_activeConnectionPath,
-//         "org.freedesktop.DBus.Properties",
-//         "Get"
-//     );
-//     call << "org.freedesktop.NetworkManager.Connection.Active" << "Ip4Config";
-
-//     QDBusReply<QDBusVariant> reply = m_bus.call(call);
-//     if (!reply.isValid()) {
-//         qDebug() << "updateIp4Config: 获取 Ip4Config 失败" << reply.error().message();
-//         return;
-//     }
-
-//     QDBusObjectPath ip4configPath = qdbus_cast<QDBusObjectPath>(reply.value().variant());
-//     if (ip4configPath.path() == "/" || ip4configPath.path().isEmpty()) {
-//         qDebug() << "updateIp4Config: Ip4Config 路径无效";
-//         return;
-//     }
-
-//     // 访问 IP4Config 接口
-//     QDBusInterface ip4configInterface(
-//         "org.freedesktop.NetworkManager",
-//         ip4configPath.path(),
-//         "org.freedesktop.NetworkManager.IP4Config",
-//         m_bus
-//     );
-
-//     if (!ip4configInterface.isValid()) {
-//         qDebug() << "updateIp4Config: IP4Config 接口无效" << ip4configInterface.lastError().message();
-//         return;
-//     }
-
-//     // ✅ 1. 尝试使用 AddressData（新版本 NM）
-//     QVariant addrDataVariant = ip4configInterface.property("AddressData");
-//     if (addrDataVariant.isValid() && addrDataVariant.canConvert<QList<QVariantMap>>()) {
-//         QList<QVariantMap> addrDataList = addrDataVariant.value<QList<QVariantMap>>();
-//         if (!addrDataList.isEmpty()) {
-//             QVariantMap firstAddr = addrDataList.first();
-//             if (firstAddr.contains("address")) {
-//                 m_ipAddress = firstAddr["address"].toString();
-//             }
-//             if (firstAddr.contains("prefix")) {
-//                 m_netmask = prefixToNetmask(firstAddr["prefix"].toUInt());
-//             }
-//         }
-//     }
-
-//     // // ✅ 2. 回退到 Addresses（旧版本 NM）- 使用 D-Bus 调用替代属性获取
-//     // if (m_ipAddress.isEmpty()) {
-//     //     QDBusMessage addressesCall = QDBusMessage::createMethodCall(
-//     //         "org.freedesktop.NetworkManager",
-//     //         ip4configPath.path(),
-//     //         "org.freedesktop.DBus.Properties",
-//     //         "Get"
-//     //     );
-//     //     addressesCall << "org.freedesktop.NetworkManager.IP4Config" << "Addresses";
-        
-//     //     QDBusReply<QDBusVariant> addressesReply = m_bus.call(addressesCall);
-//     //     if (addressesReply.isValid()) {
-//     //         QDBusArgument dbusArg = addressesReply.value().variant().value<QDBusArgument>();
-//     //         QList<QList<uint>> addressesList;
-//     //         dbusArg >> addressesList;
-            
-//     //         if (!addressesList.isEmpty()) {
-//     //             QList<uint> tuple = addressesList.first();
-//     //             if (tuple.size() >= 3) {
-//     //                 QHostAddress addr(tuple[0]);
-//     //                 m_ipAddress = addr.toString();
-//     //                 m_netmask = prefixToNetmask(tuple[1]);
-//     //                 QHostAddress gw(tuple[2]);
-//     //                 m_gateway = gw.toString();
-//     //             }
-//     //         }
-//     //     }
-//     // }
-
-//     // // ✅ 3. 获取网关（如果上面没获取到）
-//     // if (m_gateway.isEmpty()) {
-//     //     QVariant gatewayVariant = ip4configInterface.property("Gateway");
-//     //     if (gatewayVariant.isValid()) {
-//     //         m_gateway = gatewayVariant.toString();
-//     //     }
-//     // }
-
-//     // // ✅ 4. 获取 DNS（可选）
-//     // QVariant dnsVariant = ip4configInterface.property("Nameservers");
-//     // if (dnsVariant.isValid() && dnsVariant.canConvert<QList<QHostAddress>>()) {
-//     //     QList<QHostAddress> dnsList = dnsVariant.value<QList<QHostAddress>>();
-//     //     for (const QHostAddress &dns : dnsList) {
-//     //         m_dnsList.append(dns.toString());
-//     //     }
-//     // }
-
-//     qDebug() << "IP 配置已缓存:" << m_ipAddress << m_netmask << m_gateway;
-// }
-
-// wifimanager_dbus.cpp
 
 // ✅ 获取 IP 地址（直接返回缓存）
 QString WifiManagerDBus::getIpAddress() const
@@ -1195,7 +1059,9 @@ QString WifiManagerDBus::getGateway() const
 // ✅ 是否使用 DHCP（直接返回缓存）
 bool WifiManagerDBus::isUsingDhcp() const
 {
-    return m_ipv4Method == "auto";
+    bool result = (m_ipv4Method == "auto");
+    qDebug() << "isUsingDhcp: m_ipv4Method =" << m_ipv4Method << ", 结果 =" << result;
+    return result;
 }
 
 int WifiManagerDBus::netmaskToPrefix(const QString &netmask)
@@ -1232,4 +1098,427 @@ void WifiManagerDBus::refreshAllInfo()
     qDebug() << "强制刷新所有网络信息";
     onActiveConnectionChanged();  // 触发主动连接变更检查
     updateIp4Config();            // 强制更新IP配置
+
+    qDebug() << "无线设备路径:" << m_wifiDevicePath;
+    if (!m_wifiDevicePath.isEmpty()) {
+        QString signalStrength = getSignalStrength();
+        qDebug() << "当前信号强度:" << signalStrength;
+    }
+}
+
+QString WifiManagerDBus::getCurrentSsid()
+{
+    qDebug() << "getCurrentSsid: 开始获取当前SSID";
+    
+    // 方法1: 直接从活动连接获取ID（最简单直接的方法）
+    if (!m_activeConnectionPath.isEmpty()) {
+        QString ssid = getSsidFromActiveConnection(m_activeConnectionPath);
+        if (!ssid.isEmpty()) {
+            return ssid;
+        }
+    }
+    
+    // 方法2: 从主连接获取
+    QString ssid = getSsidFromPrimaryConnection();
+    if (!ssid.isEmpty()) {
+        return ssid;
+    }
+    
+    // 方法3: 从连接设置中查找
+    return getSsidFromConnectionSettings();
+}
+
+// 统一的从活动连接获取SSID的方法
+QString WifiManagerDBus::getSsidFromActiveConnection(const QString &connectionPath)
+{
+    if (connectionPath.isEmpty()) {
+        return "";
+    }
+    
+    QDBusInterface activeInterface(
+        "org.freedesktop.NetworkManager",
+        connectionPath,
+        "org.freedesktop.DBus.Properties",
+        m_bus
+    );
+    
+    QDBusMessage message = QDBusMessage::createMethodCall(
+        "org.freedesktop.NetworkManager",
+        connectionPath,
+        "org.freedesktop.DBus.Properties",
+        "Get"
+    );
+    message << "org.freedesktop.NetworkManager.Connection.Active" << "Id";
+    
+    QDBusReply<QDBusVariant> reply = m_bus.call(message);
+    if (reply.isValid()) {
+        QString ssid = reply.value().variant().toString();
+        if (!ssid.isEmpty() && ssid != "Wired connection") {
+            qDebug() << "getSsidFromActiveConnection: 获取到SSID:" << ssid;
+            return ssid;
+        }
+    }
+    
+    return "";
+}
+
+// 从主连接获取SSID
+QString WifiManagerDBus::getSsidFromPrimaryConnection()
+{
+    if (!m_nmInterface || !m_nmInterface->isValid()) {
+        return "";
+    }
+
+    QDBusReply<QDBusObjectPath> primaryReply = m_nmInterface->call("Get", 
+                                                                 "org.freedesktop.NetworkManager", 
+                                                                 "PrimaryConnection");
+    if (!primaryReply.isValid()) {
+        return "";
+    }
+
+    QDBusObjectPath primaryPath = primaryReply.value();
+    if (primaryPath.path().isEmpty() || primaryPath.path() == "/") {
+        return "";
+    }
+
+    return getSsidFromActiveConnection(primaryPath.path());
+}
+
+// 从连接设置中获取SSID
+QString WifiManagerDBus::getSsidFromConnectionSettings()
+{
+    qDebug() << "getSsidFromConnectionSettings: 从连接设置中查找SSID";
+    
+    // 如果有活动连接，优先使用活动连接的设置路径
+    if (!m_activeConnectionPath.isEmpty()) {
+        QDBusInterface activeInterface(
+            "org.freedesktop.NetworkManager",
+            m_activeConnectionPath,
+            "org.freedesktop.DBus.Properties",
+            m_bus
+        );
+        
+        if (activeInterface.isValid()) {
+            QDBusMessage message = QDBusMessage::createMethodCall(
+                "org.freedesktop.NetworkManager",
+                m_activeConnectionPath,
+                "org.freedesktop.DBus.Properties",
+                "Get"
+            );
+            message << "org.freedesktop.NetworkManager.Connection.Active" << "Connection";
+            
+            QDBusReply<QDBusVariant> reply = m_bus.call(message);
+            if (reply.isValid()) {
+                QDBusObjectPath connectionPath = reply.value().variant().value<QDBusObjectPath>();
+                QString ssid = getSsidFromConnectionSettingsPath(connectionPath.path());
+                if (!ssid.isEmpty()) {
+                    return ssid;
+                }
+            }
+        }
+    }
+    
+    // 遍历所有连接设置
+    QDBusInterface settingsInterface("org.freedesktop.NetworkManager", 
+                                   "/org/freedesktop/NetworkManager/Settings",
+                                   "org.freedesktop.NetworkManager.Settings",
+                                   m_bus);
+    
+    if (!settingsInterface.isValid()) {
+        return "";
+    }
+    
+    QDBusReply<QList<QDBusObjectPath>> connectionsReply = settingsInterface.call("ListConnections");
+    if (!connectionsReply.isValid()) {
+        return "";
+    }
+    
+    QList<QDBusObjectPath> connections = connectionsReply.value();
+    qDebug() << "getSsidFromConnectionSettings: 找到" << connections.size() << "个连接设置";
+    
+    for (const QDBusObjectPath &connectionPath : connections) {
+        QString ssid = getSsidFromConnectionSettingsPath(connectionPath.path());
+        if (!ssid.isEmpty()) {
+            qDebug() << "getSsidFromConnectionSettings: 找到SSID:" << ssid;
+            return ssid;
+        }
+    }
+    
+    return "";
+}
+
+// 从具体连接设置路径获取SSID
+QString WifiManagerDBus::getSsidFromConnectionSettingsPath(const QString &settingsPath)
+{
+    if (settingsPath.isEmpty()) {
+        return "";
+    }
+    
+    QDBusInterface settingsInterface("org.freedesktop.NetworkManager", 
+                                   settingsPath,
+                                   "org.freedesktop.NetworkManager.Settings.Connection",
+                                   m_bus);
+    
+    if (!settingsInterface.isValid()) {
+        return "";
+    }
+
+    QDBusMessage message = QDBusMessage::createMethodCall(
+        "org.freedesktop.NetworkManager",
+        settingsPath,
+        "org.freedesktop.NetworkManager.Settings.Connection",
+        "GetSettings"
+    );
+    
+    QDBusReply<QDBusVariant> reply = m_bus.call(message);
+    if (!reply.isValid()) {
+        return "";
+    }
+
+    // 正确处理 a{sa{sv}} 数据结构
+    QDBusArgument dbusArg = reply.value().variant().value<QDBusArgument>();
+    QVariantMap settings;
+    dbusArg >> settings;
+    
+    // 查找802-11-wireless设置
+    if (settings.contains("802-11-wireless")) {
+        QVariant wirelessVariant = settings["802-11-wireless"];
+        QDBusArgument wirelessArg = wirelessVariant.value<QDBusArgument>();
+        QVariantMap wirelessSettings;
+        wirelessArg >> wirelessSettings;
+        
+        if (wirelessSettings.contains("ssid")) {
+            QVariant ssidVariant = wirelessSettings["ssid"];
+            
+            // 处理字节数组类型的SSID
+            if (ssidVariant.type() == QVariant::ByteArray) {
+                QByteArray ssidData = ssidVariant.toByteArray();
+                return QString::fromUtf8(ssidData);
+            }
+            // 处理列表类型的SSID（字节列表）
+            else if (ssidVariant.type() == QVariant::List) {
+                QVariantList ssidList = ssidVariant.toList();
+                QByteArray ssidData;
+                for (const QVariant &byteVar : ssidList) {
+                    if (byteVar.canConvert<int>()) {
+                        ssidData.append(static_cast<char>(byteVar.toInt()));
+                    }
+                }
+                return QString::fromUtf8(ssidData);
+            }
+            // 直接字符串
+            else {
+                return ssidVariant.toString();
+            }
+        }
+    }
+    
+    return "";
+}
+
+QString WifiManagerDBus::getSignalStrength()
+{
+    qDebug() << "getSignalStrength: 开始获取信号强度";
+    
+    // 确保有无线设备路径
+    if (m_wifiDevicePath.isEmpty()) {
+        qDebug() << "getSignalStrength: 无线设备路径为空，尝试重新获取设备";
+        if (!getWifiDevice()) {
+            qDebug() << "getSignalStrength: 无法获取无线设备";
+            return "未知";
+        }
+    }
+    
+    if (m_wifiDevicePath.isEmpty()) {
+        qDebug() << "getSignalStrength: 无线设备路径仍然为空";
+        return "未知";
+    }
+    
+    qDebug() << "getSignalStrength: 使用无线设备路径:" << m_wifiDevicePath;
+
+    // 方法1: 使用 D-Bus Properties 接口获取活动接入点
+    QDBusInterface deviceInterface(
+        "org.freedesktop.NetworkManager",
+        m_wifiDevicePath,
+        "org.freedesktop.DBus.Properties",
+        m_bus
+    );
+    
+    if (!deviceInterface.isValid()) {
+        qDebug() << "getSignalStrength: 设备Properties接口无效";
+        return "未知";
+    }
+
+    // 获取活动接入点
+    QDBusMessage apMessage = QDBusMessage::createMethodCall(
+        "org.freedesktop.NetworkManager",
+        m_wifiDevicePath,
+        "org.freedesktop.DBus.Properties",
+        "Get"
+    );
+    apMessage << "org.freedesktop.NetworkManager.Device.Wireless" << "ActiveAccessPoint";
+    
+    QDBusReply<QDBusVariant> apReply = m_bus.call(apMessage);
+    if (!apReply.isValid()) {
+        qDebug() << "getSignalStrength: 获取活动接入点失败:" << apReply.error().message();
+        return "未知";
+    }
+
+    QDBusObjectPath activeApPath = apReply.value().variant().value<QDBusObjectPath>();
+    if (activeApPath.path().isEmpty() || activeApPath.path() == "/") {
+        qDebug() << "getSignalStrength: 无活动接入点";
+        return "无连接";
+    }
+
+    qDebug() << "getSignalStrength: 活动接入点路径:" << activeApPath.path();
+    
+    // 获取信号强度
+    QDBusMessage strengthMessage = QDBusMessage::createMethodCall(
+        "org.freedesktop.NetworkManager",
+        activeApPath.path(),
+        "org.freedesktop.DBus.Properties",
+        "Get"
+    );
+    strengthMessage << "org.freedesktop.NetworkManager.AccessPoint" << "Strength";
+    
+    QDBusReply<QDBusVariant> strengthReply = m_bus.call(strengthMessage);
+    if (!strengthReply.isValid()) {
+        qDebug() << "getSignalStrength: 获取信号强度失败:" << strengthReply.error().message();
+        
+        // 方法2: 尝试直接使用接入点接口
+        return getSignalStrengthFromAccessPoint(activeApPath.path());
+    }
+
+    int strength = strengthReply.value().variant().toInt();
+    qDebug() << "getSignalStrength: 原始信号强度:" << strength;
+    
+    return formatSignalStrength(strength);
+}
+
+// 备用方法：直接使用接入点接口获取信号强度
+QString WifiManagerDBus::getSignalStrengthFromAccessPoint(const QString &apPath)
+{
+    qDebug() << "getSignalStrengthFromAccessPoint: 使用备用方法获取信号强度，路径:" << apPath;
+    
+    QDBusInterface apInterface(
+        "org.freedesktop.NetworkManager",
+        apPath,
+        "org.freedesktop.NetworkManager.AccessPoint",
+        m_bus
+    );
+    
+    if (!apInterface.isValid()) {
+        qDebug() << "getSignalStrengthFromAccessPoint: 接入点接口无效";
+        return "未知";
+    }
+    
+    // 直接获取属性
+    QVariant strengthVariant = apInterface.property("Strength");
+    if (!strengthVariant.isValid()) {
+        qDebug() << "getSignalStrengthFromAccessPoint: 无法获取Strength属性";
+        return "未知";
+    }
+    
+    int strength = strengthVariant.toInt();
+    qDebug() << "getSignalStrengthFromAccessPoint: 原始信号强度:" << strength;
+    
+    return formatSignalStrength(strength);
+}
+
+// 信号强度格式化
+QString WifiManagerDBus::formatSignalStrength(int strength)
+{
+    if (strength <= 0) {
+        return "无信号";
+    }
+    
+    QString strengthText;
+    if (strength >= 80) {
+        strengthText = "极好(" + QString::number(strength) + "%)";
+    } else if (strength >= 60) {
+        strengthText = "良好(" + QString::number(strength) + "%)";
+    } else if (strength >= 40) {
+        strengthText = "一般(" + QString::number(strength) + "%)";
+    } else if (strength >= 20) {
+        strengthText = "较差(" + QString::number(strength) + "%)";
+    } else {
+        strengthText = "极差(" + QString::number(strength) + "%)";
+    }
+    
+    qDebug() << "formatSignalStrength: 信号强度:" << strengthText;
+    return strengthText;
+}
+
+QString WifiManagerDBus::getMacAddress()
+{
+    qDebug() << "getMacAddress: 开始获取MAC地址";
+    
+    // 方法1: 从无线设备接口获取
+    if (m_deviceInterface && m_deviceInterface->isValid()) {
+        QDBusReply<QString> macReply = m_deviceInterface->call("Get", 
+                                                              "org.freedesktop.NetworkManager.Device", 
+                                                              "HwAddress");
+        if (macReply.isValid()) {
+            QString mac = macReply.value();
+            if (!mac.isEmpty()) {
+                qDebug() << "getMacAddress: 从设备接口获取MAC:" << mac;
+                return mac;
+            }
+        }
+    }
+    
+    // 方法2: 从设备路径获取
+    if (!m_wifiDevicePath.isEmpty()) {
+        QDBusInterface deviceInterface(
+            "org.freedesktop.NetworkManager",
+            m_wifiDevicePath,
+            "org.freedesktop.NetworkManager.Device",
+            m_bus
+        );
+        
+        if (deviceInterface.isValid()) {
+            QString mac = deviceInterface.property("HwAddress").toString();
+            if (!mac.isEmpty()) {
+                qDebug() << "getMacAddress: 从设备路径获取MAC:" << mac;
+                return mac;
+            }
+        }
+    }
+    
+    // 方法3: 使用系统网络接口
+    QList<QNetworkInterface> interfaces = QNetworkInterface::allInterfaces();
+    for (const QNetworkInterface &interface : interfaces) {
+        // 查找无线网卡
+        if (interface.name().startsWith("wlan") || 
+            interface.name().startsWith("wl") || 
+            interface.type() == QNetworkInterface::Wifi) {
+            
+            QString mac = interface.hardwareAddress();
+            if (!mac.isEmpty() && mac != "00:00:00:00:00:00") {
+                qDebug() << "getMacAddress: 从系统接口找到无线网卡:" << interface.name() << "MAC:" << mac;
+                return mac;
+            }
+        }
+    }
+    
+    // 方法4: 备选方案：使用ip命令获取
+    QProcess process;
+    process.start("ip", {"link", "show"});
+    process.waitForFinished(3000);
+    QString output = process.readAllStandardOutput();
+    
+    QStringList lines = output.split('\n');
+    for (const QString &line : lines) {
+        if (line.contains("wlan") || line.contains("wl")) {
+            QRegExp macRegex("([0-9a-fA-F]{2}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2})");
+            if (macRegex.indexIn(line) != -1) {
+                QString mac = macRegex.cap(1);
+                qDebug() << "getMacAddress: 通过ip命令找到MAC:" << mac;
+                return mac;
+            }
+        }
+    }
+    
+    qDebug() << "getMacAddress: 未找到MAC地址";
+    return "";
 }
