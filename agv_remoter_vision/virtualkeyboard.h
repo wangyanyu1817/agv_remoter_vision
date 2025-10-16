@@ -15,6 +15,11 @@ public:
     explicit VirtualKeyboard(QWidget *parent = nullptr);
     void setTargetLineEdit(QLineEdit *target);
 
+protected:
+    void mousePressEvent(QMouseEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
+
 private slots:
     void onKeyPressed(const QString &key);
     void onBackspacePressed();
@@ -26,6 +31,8 @@ private:
     void setupUI();
     
     QLineEdit *m_targetEdit;
+    QPoint m_dragPosition;
+    bool m_dragging;
     // QSignalMapper *m_signalMapper;
 };
 

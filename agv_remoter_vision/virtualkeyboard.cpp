@@ -6,14 +6,38 @@
 #include <QLineEdit>
 #include <QSignalMapper>
 #include <QApplication>
-
+#include <QDebug>
+#include <QMouseEvent>
 VirtualKeyboard::VirtualKeyboard(QWidget *parent)
-    : QWidget(parent), m_targetEdit(nullptr)
+    : QWidget(parent), m_targetEdit(nullptr), m_dragging(false)
 {
     setupUI();
-    setWindowTitle("虚拟键盘");
+    setWindowTitle("虚拟键盘 - 触摸拖拽");
     setFixedSize(600, 250);
+    setWindowFlags(Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);
     
+    // 启用触摸跟踪
+    setAttribute(Qt::WA_AcceptTouchEvents);
+    
+    // 设置样式
+    setStyleSheet(
+        "VirtualKeyboard {"
+        "    background-color: #f0f0f0;"
+        "    border: 2px solid #cccccc;"
+        "    border-radius: 10px;"
+        "}"
+        "QPushButton {"
+        "    background-color: #ffffff;"
+        "    border: 1px solid #cccccc;"
+        "    border-radius: 5px;"
+        "    font-size: 16px;"
+        "}"
+        "QPushButton:pressed {"
+        "    background-color: #e0e0e0;"
+        "}"
+    );
+    
+    qDebug() << "虚拟键盘已创建，支持触摸拖拽";
 }
 
 void VirtualKeyboard::setupUI()
@@ -111,6 +135,41 @@ void VirtualKeyboard::setupUI()
     mainLayout->addLayout(row3Layout);
     mainLayout->addLayout(row4Layout);
     mainLayout->addLayout(funcLayout);
+}
+
+// 触摸屏按下事件
+void VirtualKeyboard::mousePressEvent(QMouseEvent *event)
+{
+    if (event->button() == Qt::LeftButton) {
+        m_dragging = true;
+        m_dragPosition = event->globalPos() - frameGeometry().topLeft();
+        event->accept();
+        
+        qDebug() << "触摸按下，开始拖拽";
+    }
+}
+
+// 触摸屏移动事件
+void VirtualKeyboard::mouseMoveEvent(QMouseEvent *event)
+{
+    if (m_dragging && (event->buttons() & Qt::LeftButton)) {
+        QPoint newPos = event->globalPos() - m_dragPosition;
+        move(newPos);
+        event->accept();
+        
+        qDebug() << "触摸移动，新位置:" << newPos;
+    }
+}
+
+// 触摸屏释放事件
+void VirtualKeyboard::mouseReleaseEvent(QMouseEvent *event)
+{
+    if (event->button() == Qt::LeftButton) {
+        m_dragging = false;
+        event->accept();
+        
+        qDebug() << "触摸释放，结束拖拽";
+    }
 }
 
 void VirtualKeyboard::setTargetLineEdit(QLineEdit *target)

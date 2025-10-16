@@ -17,6 +17,7 @@
 #include <QShortcut>
 #include <QNetworkInterface>  // 确保包含这个头文件
 #include <QProcess>
+#include <QScreen>
 
 // 删除重复的构造函数
 // WifiSettingsDialog::WifiSettingsDialog(QWidget *parent)
@@ -28,18 +29,22 @@
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent), 
       m_cameraThread(nullptr),
-      m_wifiManager(nullptr)
+      m_wifiManager(nullptr),
+        m_virtualKeyboard(nullptr)
 {
+    qDebug() << "MainWindow 构造函数开始";
     // 初始化Wi-Fi管理器
     m_wifiManager = new WifiManagerDBus(this);
     if (!m_wifiManager->initialize()) {
         qDebug() << "Wi-Fi管理器初始化失败";
     }
+
     
     setupUI();
     setupMenuBar();
     setWindowTitle("海康相机图像显示系统");
     
+    setupVirtualKeyboard();  // 在UI设置完成后初始化虚拟键盘
     // 全屏显示（适合嵌入式环境）
     // showFullScreen();
     // showMaximized();
@@ -48,14 +53,16 @@ MainWindow::MainWindow(QWidget *parent)
     // 设置状态栏
     statusBar()->showMessage("就绪");
 
-    // ✅ 新增：连接状态变化信号，用于更新WiFi信息显示
-    connect(m_wifiManager, &WifiManagerDBus::connectionStateChanged,
-            this, &MainWindow::updateCurrentWifiInfo);
+    // // ✅ 新增：连接状态变化信号，用于更新WiFi信息显示
+    // connect(m_wifiManager, &WifiManagerDBus::connectionStateChanged,
+    //         this, &MainWindow::updateCurrentWifiInfo);
             
     // ✅ 新增：定时刷新网络状态（每10秒一次）
     QTimer *refreshTimer = new QTimer(this);
     connect(refreshTimer, &QTimer::timeout, this, &MainWindow::refreshNetworkStatus);
     refreshTimer->start(10000); // 10秒
+
+    qDebug() << "MainWindow 构造函数完成";
 }
 
 MainWindow::~MainWindow()
@@ -92,6 +99,7 @@ void MainWindow::setupCameraView()
 
 void MainWindow::setupWifiView()
 {
+    qDebug() << "开始设置 WiFi 视图";
     m_wifiWidget = new QWidget(this);
     QHBoxLayout *mainLayout = new QHBoxLayout(m_wifiWidget);
     mainLayout->setContentsMargins(10, 10, 10, 10);
@@ -179,6 +187,7 @@ void MainWindow::setupWifiView()
     m_gatewayEdit = new QLineEdit(this);
     m_gatewayEdit->setPlaceholderText("例如: 192.168.1.1");
     m_gatewayEdit->setEnabled(false);
+
     
     connectLayout->addRow("WiFi名称:", m_wifiNameEdit);
     connectLayout->addRow("密码:", m_passwordEdit);
@@ -208,6 +217,7 @@ void MainWindow::setupWifiView()
     m_refreshButton->setFont(font);
     m_connectButton->setFont(font);
     m_backButton->setFont(font);
+    qDebug() << "WiFi 视图设置完成";
 }
 
 void MainWindow::setupMenuBar()
@@ -298,6 +308,7 @@ void MainWindow::setupMenuBar()
 
 void MainWindow::setupUI()
 {
+        qDebug() << "开始设置 UI";
     QWidget *centralWidget = new QWidget(this);
     setCentralWidget(centralWidget);
     
@@ -318,6 +329,7 @@ void MainWindow::setupUI()
     setupNetworkStatusView();    // 新增：网络状态视图
        // 默认显示相机视图
     m_stackedWidget->setCurrentWidget(m_cameraWidget); 
+    qDebug() << "UI 设置完成";
 }
 
 
@@ -376,18 +388,15 @@ void MainWindow::onCameraError(const QString &error)
     statusBar()->showMessage("相机错误: " + error);
 }
 
-// void MainWindow::onShowWifiSettings()
-// {
-//     m_stackedWidget->setCurrentWidget(m_wifiWidget);
-//     statusBar()->showMessage("网络设置界面");
-//     updateCurrentWifiInfo(""); // 每次进入都刷新
-//     refreshWifiList();
-// }
-
 void MainWindow::onShowCameraView()
 {
     m_stackedWidget->setCurrentWidget(m_cameraWidget);
     statusBar()->showMessage("相机视图");
+
+    // 隐藏虚拟键盘
+    if (m_virtualKeyboard && m_virtualKeyboard->isVisible()) {
+        m_virtualKeyboard->hide();
+    }
 }
 
 void MainWindow::onExitApplication()
@@ -927,54 +936,140 @@ QString MainWindow::getSignalStrength()
 
 void MainWindow::onShowWifiSettings()
 {
+    qDebug() << "进入 onShowWifiSettings()";
     m_stackedWidget->setCurrentWidget(m_wifiWidget);
     statusBar()->showMessage("网络设置界面");
-    updateCurrentWifiInfo(""); // 每次进入都刷新
+    // updateCurrentWifiInfo(""); // 每次进入都刷新
     refreshWifiList();
-    refreshNetworkStatus(); // 新增：刷新网络状态显示
+    // refreshNetworkStatus(); // 新增：刷新网络状态显示
+
+    // 如果虚拟键盘正在显示，确保它位于正确的位置
+    if (m_virtualKeyboard && m_virtualKeyboard->isVisible()) {
+        QWidget *currentFocus = QApplication::focusWidget();
+        QLineEdit *currentLineEdit = qobject_cast<QLineEdit*>(currentFocus);
+        if (currentLineEdit) {
+            QPoint globalPos = currentLineEdit->mapToGlobal(QPoint(0, currentLineEdit->height()));
+            m_virtualKeyboard->move(globalPos);
+        }
+    }
+    qDebug() << "onShowWifiSettings() 完成";
 }
 
 void MainWindow::updateCurrentWifiInfo(const QString &state)
 {
-    Q_UNUSED(state)
+    // Q_UNUSED(state)
     
-    if (!m_wifiManager) {
-        qDebug() << "Wi-Fi 管理器未初始化";
-        return;
+    // if (!m_wifiManager) {
+    //     qDebug() << "Wi-Fi 管理器未初始化";
+    //     return;
+    // }
+    
+    // // 获取当前活动连接信息
+    // ConnectionInfo info = m_wifiManager->getActiveConnectionInfo();
+
+    // if (info.uuid.isEmpty()) {
+    //     // 未连接
+    //     m_wifiNameEdit->setText("未连接");
+    //     m_passwordEdit->clear();
+    //     m_ipEdit->clear();
+    //     m_netmaskEdit->clear();
+    //     m_gatewayEdit->clear();
+    //     m_dhcpCheckBox->setChecked(true);
+    //     m_ipEdit->setEnabled(false);
+    //     m_netmaskEdit->setEnabled(false);
+    //     m_gatewayEdit->setEnabled(false);
+    // } else {
+    //     // 设置 Wi-Fi 名称
+    //     m_wifiNameEdit->setText(info.name);
+
+    //     // 获取 IP 地址信息
+    //     QString ip = m_wifiManager->getIpAddress();
+    //     QString netmask = m_wifiManager->getNetmask();
+    //     QString gateway = m_wifiManager->getGateway();
+
+    //     m_ipEdit->setText(ip);
+    //     m_netmaskEdit->setText(netmask);
+    //     m_gatewayEdit->setText(gateway);
+
+    //     // 根据连接类型设置 DHCP 复选框
+    //     bool isDhcp = m_wifiManager->isUsingDhcp();
+    //     m_dhcpCheckBox->setChecked(isDhcp);
+    //     m_ipEdit->setEnabled(!isDhcp);
+    //     m_netmaskEdit->setEnabled(!isDhcp);
+    //     m_gatewayEdit->setEnabled(!isDhcp);
+    // }
+}
+
+// 新增：设置虚拟键盘
+void MainWindow::setupVirtualKeyboard()
+{
+    qDebug() << "开始设置虚拟键盘";
+    m_virtualKeyboard = new VirtualKeyboard(this);
+    m_virtualKeyboard->hide();  // 初始隐藏
+    
+    // 为所有需要虚拟键盘的输入框安装事件过滤器
+    m_passwordEdit->installEventFilter(this);
+    m_ipEdit->installEventFilter(this);
+    m_netmaskEdit->installEventFilter(this);
+    m_gatewayEdit->installEventFilter(this);
+    m_wifiNameEdit->installEventFilter(this);
+    qDebug() << "虚拟键盘设置完成";
+}
+
+
+// 新增：事件过滤器，用于捕获输入框的焦点事件
+bool MainWindow::eventFilter(QObject *obj, QEvent *event)
+{
+    if (event->type() == QEvent::FocusIn) {
+        qDebug() << "焦点进入事件，对象:" << obj;
+        
+        QLineEdit *lineEdit = qobject_cast<QLineEdit*>(obj);
+        if (lineEdit && m_virtualKeyboard) {
+            qDebug() << "找到 QLineEdit，显示虚拟键盘";
+            
+            // 设置当前目标输入框
+            m_virtualKeyboard->setTargetLineEdit(lineEdit);
+            
+            // 显示虚拟键盘
+            if (!m_virtualKeyboard->isVisible()) {
+                // 计算虚拟键盘位置（在输入框左下方，避免超出屏幕右边界）
+                QPoint globalPos = lineEdit->mapToGlobal(QPoint(0, lineEdit->height() + 5));
+                
+                // 获取屏幕尺寸
+                QScreen *screen = QApplication::primaryScreen();
+                QRect screenGeometry = screen->geometry();
+                
+                // 调整位置，确保键盘不会超出屏幕右边界
+                int keyboardWidth = 600; // 虚拟键盘宽度
+                if (globalPos.x() + keyboardWidth > screenGeometry.width()) {
+                    globalPos.setX(screenGeometry.width() - keyboardWidth - 10); // 留出10像素边距
+                }
+                
+                // 确保键盘不会超出屏幕下边界
+                int keyboardHeight = 250; // 虚拟键盘高度
+                if (globalPos.y() + keyboardHeight > screenGeometry.height()) {
+                    globalPos.setY(screenGeometry.height() - keyboardHeight - 10);
+                }
+                
+                m_virtualKeyboard->move(globalPos);
+                m_virtualKeyboard->show();
+                m_virtualKeyboard->raise();  // 确保在最前面
+                qDebug() << "虚拟键盘已显示，位置:" << globalPos;
+            }
+        } else {
+            if (!lineEdit) {
+                qDebug() << "对象不是 QLineEdit";
+            }
+            if (!m_virtualKeyboard) {
+                qDebug() << "虚拟键盘未初始化";
+            }
+        }
+    }
+    else if (event->type() == QEvent::FocusOut) {
+        qDebug() << "焦点离开事件，对象:" << obj;
+        // 可以在这里添加逻辑来决定何时隐藏键盘
+        // 目前我们让键盘保持显示，直到用户主动关闭
     }
     
-    // 获取当前活动连接信息
-    ConnectionInfo info = m_wifiManager->getActiveConnectionInfo();
-
-    if (info.uuid.isEmpty()) {
-        // 未连接
-        m_wifiNameEdit->setText("未连接");
-        m_passwordEdit->clear();
-        m_ipEdit->clear();
-        m_netmaskEdit->clear();
-        m_gatewayEdit->clear();
-        m_dhcpCheckBox->setChecked(true);
-        m_ipEdit->setEnabled(false);
-        m_netmaskEdit->setEnabled(false);
-        m_gatewayEdit->setEnabled(false);
-    } else {
-        // 设置 Wi-Fi 名称
-        m_wifiNameEdit->setText(info.name);
-
-        // 获取 IP 地址信息
-        QString ip = m_wifiManager->getIpAddress();
-        QString netmask = m_wifiManager->getNetmask();
-        QString gateway = m_wifiManager->getGateway();
-
-        m_ipEdit->setText(ip);
-        m_netmaskEdit->setText(netmask);
-        m_gatewayEdit->setText(gateway);
-
-        // 根据连接类型设置 DHCP 复选框
-        bool isDhcp = m_wifiManager->isUsingDhcp();
-        m_dhcpCheckBox->setChecked(isDhcp);
-        m_ipEdit->setEnabled(!isDhcp);
-        m_netmaskEdit->setEnabled(!isDhcp);
-        m_gatewayEdit->setEnabled(!isDhcp);
-    }
+    return QMainWindow::eventFilter(obj, event);
 }

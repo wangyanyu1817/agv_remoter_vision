@@ -13,7 +13,10 @@
 #include <QStackedWidget>
 #include <QListWidget>
 #include <QGroupBox>
+#include <QApplication>
+#include <QEvent>
 #include "wifimanager_dbus.h"
+#include "virtualkeyboard.h"  // 添加虚拟键盘头文件
 
 
 class CameraThread;
@@ -42,6 +45,7 @@ private slots:
     void onDhcpToggled(bool enabled);
     void onRefreshWifiList();
     void updateCurrentWifiInfo(const QString &state);
+    // void onLineEditFocused();  // 新增：处理输入框焦点事件
     // void onSettingsClicked();
 
 private:
@@ -91,6 +95,7 @@ private:
     QPushButton *m_backStatusButton;
 
     WifiManagerDBus *m_wifiManager;
+    VirtualKeyboard *m_virtualKeyboard;  // 新增：虚拟键盘指针
 
     void setupUI();
     void setupMenuBar();
@@ -106,6 +111,8 @@ private:
     QString getSignalStrength();
     QLabel* createStatusLabel();
     // QLabel* createStatusLabel(const QString &text);
+    void setupVirtualKeyboard();  // 新增：设置虚拟键盘
+    bool eventFilter(QObject *obj, QEvent *event) override;
 };
 
 #endif // MAINWINDOW_H
