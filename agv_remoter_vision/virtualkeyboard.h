@@ -5,7 +5,9 @@
 
 class QLineEdit;
 class QPushButton;
-class QSignalMapper;
+class QHBoxLayout;
+class QVBoxLayout;
+class QStackedLayout;
 
 class VirtualKeyboard : public QWidget
 {
@@ -26,14 +28,26 @@ private slots:
     void onSpacePressed();
     void onEnterPressed();
     void onClosePressed();
+    void switchToNextPage();
 
 private:
     void setupUI();
+    void createLowercasePage();
+    void createUppercasePage();
+    void createSymbolsPage();
+    void updatePageButtonText();
     
     QLineEdit *m_targetEdit;
     QPoint m_dragPosition;
     bool m_dragging;
-    // QSignalMapper *m_signalMapper;
+    
+    QStackedLayout *m_stackedLayout;
+    QWidget *m_lowercasePage;
+    QWidget *m_uppercasePage;
+    QWidget *m_symbolsPage;
+    
+    QPushButton *m_pageSwitchButton;
+    int m_currentPageIndex;
 };
 
 #endif // VIRTUALKEYBOARD_H
