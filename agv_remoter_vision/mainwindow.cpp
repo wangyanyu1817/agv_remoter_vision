@@ -32,13 +32,15 @@ MainWindow::MainWindow(QWidget *parent)
       m_wifiManager(nullptr),
         m_virtualKeyboard(nullptr)
 {
-    qDebug() << "MainWindow 构造函数开始";
+    // qDebug() << "MainWindow 构造函数开始";
     // 初始化Wi-Fi管理器
     m_wifiManager = new WifiManagerDBus(this);
     if (!m_wifiManager->initialize()) {
         qDebug() << "Wi-Fi管理器初始化失败";
     }
 
+    connect(m_wifiManager, &WifiManagerDBus::errorOccurred,
+        this, &MainWindow::onWifiError);
     
     setupUI();
     setupMenuBar();
@@ -62,7 +64,7 @@ MainWindow::MainWindow(QWidget *parent)
     connect(refreshTimer, &QTimer::timeout, this, &MainWindow::refreshNetworkStatus);
     refreshTimer->start(10000); // 10秒
 
-    qDebug() << "MainWindow 构造函数完成";
+    // qDebug() << "MainWindow 构造函数完成";
 }
 
 MainWindow::~MainWindow()
@@ -128,6 +130,8 @@ void MainWindow::setupWifiView()
     QHBoxLayout *wifiButtonLayout = new QHBoxLayout();
     m_scanButton = new QPushButton("扫描网络", this);
     m_refreshButton = new QPushButton("刷新", this);
+    m_clearWifiButton = new QPushButton("清除WiFi", this);
+    m_disconnectButton = new QPushButton("断开连接", this);
 
     // // 设置按钮样式 - 使用更小的按钮
     // QString smallButtonStyle = "QPushButton { font-size: 12px; padding: 6px 12px; }";
@@ -146,19 +150,27 @@ void MainWindow::setupWifiView()
     
     // 按钮区域
     QHBoxLayout *buttonLayout = new QHBoxLayout();
+    QHBoxLayout *disconnect_buttonLayout = new QHBoxLayout();
     m_connectButton = new QPushButton("连接", this);
     m_backButton = new QPushButton("返回", this);
     
     m_connectButton->setStyleSheet("QPushButton { font-size: 16px; background-color: #4CAF50; color: white; padding: 8px; }");
     m_backButton->setStyleSheet("QPushButton { font-size: 16px; background-color: #f44336; color: white; padding: 8px; }");
+    m_clearWifiButton->setStyleSheet("QPushButton { font-size: 16px; background-color: #087211ff; color: white; padding: 8px; }");
+    m_disconnectButton->setStyleSheet("QPushButton { font-size: 16px; background-color: #7e0d13ff; color: white; padding: 8px; }");
     
     connect(m_connectButton, &QPushButton::clicked, this, &MainWindow::onConnectWifi);
     connect(m_backButton, &QPushButton::clicked, this, &MainWindow::onShowCameraView);
-    
+    connect(m_clearWifiButton, &QPushButton::clicked, this, &MainWindow::onClearWifiSettings);
+    connect(m_disconnectButton, &QPushButton::clicked, this, &MainWindow::onDisconnectWifi);
+
     buttonLayout->addWidget(m_connectButton);
     buttonLayout->addStretch();
     buttonLayout->addWidget(m_backButton);
-    
+    disconnect_buttonLayout->addWidget(m_clearWifiButton);
+    disconnect_buttonLayout->addStretch();
+    disconnect_buttonLayout->addWidget(m_disconnectButton);
+
     // 连接设置区域
     QGroupBox *connectGroup = new QGroupBox("连接设置", this);
     connectGroup->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
@@ -177,15 +189,18 @@ void MainWindow::setupWifiView()
     connect(m_dhcpCheckBox, &QCheckBox::toggled, this, &MainWindow::onDhcpToggled);
     
     m_ipEdit = new QLineEdit(this);
-    m_ipEdit->setPlaceholderText("例如: 192.168.1.100");
+    // m_ipEdit->setPlaceholderText("例如: 192.168.1.100");
+    m_ipEdit->setText("192.168.221.3");
     m_ipEdit->setEnabled(false);
     
     m_netmaskEdit = new QLineEdit(this);
-    m_netmaskEdit->setPlaceholderText("例如: 255.255.255.0");
+    // m_netmaskEdit->setPlaceholderText("例如: 255.255.255.0");
+    m_netmaskEdit->setText("255.255.255.0");
     m_netmaskEdit->setEnabled(false);
     
     m_gatewayEdit = new QLineEdit(this);
-    m_gatewayEdit->setPlaceholderText("例如: 192.168.1.1");
+    // m_gatewayEdit->setPlaceholderText("例如: 192.168.1.1");
+    m_gatewayEdit->setText("192.168.221.155");
     m_gatewayEdit->setEnabled(false);
 
     
@@ -196,6 +211,8 @@ void MainWindow::setupWifiView()
     connectLayout->addRow("子网掩码:", m_netmaskEdit);
     connectLayout->addRow("网关:", m_gatewayEdit);
     connectLayout->addRow(buttonLayout);
+    // connectLayout->addRow(); // 空行分隔
+    connectLayout->addRow(disconnect_buttonLayout);
     
     // 添加到主布局
     mainLayout->addWidget(wifiListGroup);
@@ -308,7 +325,7 @@ void MainWindow::setupMenuBar()
 
 void MainWindow::setupUI()
 {
-        qDebug() << "开始设置 UI";
+        // qDebug() << "开始设置 UI";
     QWidget *centralWidget = new QWidget(this);
     setCentralWidget(centralWidget);
     
@@ -329,7 +346,7 @@ void MainWindow::setupUI()
     setupNetworkStatusView();    // 新增：网络状态视图
        // 默认显示相机视图
     m_stackedWidget->setCurrentWidget(m_cameraWidget); 
-    qDebug() << "UI 设置完成";
+    // qDebug() << "UI 设置完成";
 }
 
 
@@ -484,63 +501,93 @@ void MainWindow::applyWifiSettings()
     }
 
     // 显示连接进度
-    QMessageBox::information(this, "提示", "正在连接 Wi-Fi...");
     statusBar()->showMessage("正在连接Wi-Fi: " + wifiName);
+
+    m_wifiManager->setTargetNetworkConfig(m_ipEdit->text().trimmed(),
+                                          m_netmaskEdit->text().trimmed(),
+                                          m_gatewayEdit->text().trimmed(),
+                                          m_dhcpCheckBox->isChecked() ? "auto" : "manual");
 
     // 使用DBus连接Wi-Fi
     if (m_wifiManager->connectToWifi(wifiName, password)) {
-        // 等待连接建立，然后配置IP
-        QTimer::singleShot(3000, this, [this, wifiName]() {
-            ConnectionInfo activeInfo = m_wifiManager->getActiveConnectionInfo();
+        // 等待更长时间让连接建立，然后配置IP
+        QTimer::singleShot(5000, this, [this, wifiName, password]() {
+            // 强制刷新连接信息
+            m_wifiManager->refreshAllInfo();
             
-            if (activeInfo.uuid.isEmpty()) {
-                QMessageBox::warning(this, "警告", "Wi-Fi连接成功，但无法获取连接信息");
-                statusBar()->showMessage("Wi-Fi连接成功但信息获取失败");
-                return;
-            }
-            
-            if (m_dhcpCheckBox->isChecked()) {
-                if (m_wifiManager->configureDhcp(activeInfo.uuid)) {
-                    QMessageBox::information(this, "成功", 
-                        "网络配置完成！\n"
-                        "Wi-Fi: " + wifiName + "\n"
-                        "IP分配方式: DHCP");
-                    statusBar()->showMessage("网络配置完成 - DHCP模式");
-                } else {
-                    QMessageBox::warning(this, "警告", 
-                        "Wi-Fi连接成功，但DHCP配置失败\n"
-                        "网络可能无法正常访问");
-                    statusBar()->showMessage("DHCP配置失败");
-                }
-            } else {
-                QString ip = m_ipEdit->text().trimmed();
-                QString netmask = m_netmaskEdit->text().trimmed();
-                QString gateway = m_gatewayEdit->text().trimmed();
+            // 再次检查连接状态
+            QTimer::singleShot(2000, this, [this, wifiName, password]() {
+                ConnectionInfo activeInfo = m_wifiManager->getActiveConnectionInfo();
+                QString currentSsid = m_wifiManager->getCurrentSsid();
                 
-                if (ip.isEmpty() || netmask.isEmpty() || gateway.isEmpty()) {
-                    QMessageBox::warning(this, "警告", "请填写完整的静态 IP 信息");
-                    statusBar()->showMessage("静态IP信息不完整");
+                qDebug() << "连接检查 - 活动连接UUID:" << activeInfo.uuid;
+                qDebug() << "连接检查 - 当前SSID:" << currentSsid;
+                qDebug() << "连接检查 - 目标SSID:" << wifiName;
+                
+                if (activeInfo.uuid.isEmpty() || currentSsid != wifiName) {
+                    QMessageBox::warning(this, "警告", 
+                        "Wi-Fi连接可能失败\n"
+                        "请检查密码是否正确或信号强度");
+                    statusBar()->showMessage("Wi-Fi连接失败");
                     return;
                 }
                 
-                if (m_wifiManager->configureStaticIp(activeInfo.uuid, ip, netmask, gateway)) {
-                    QMessageBox::information(this, "成功", 
-                        "网络配置完成！\n"
-                        "Wi-Fi: " + wifiName + "\n"
-                        "IP地址: " + ip + "\n"
-                        "网关: " + gateway);
-                    statusBar()->showMessage("网络配置完成 - 静态IP: " + ip);
-                } else {
-                    QMessageBox::warning(this, "警告", 
-                        "Wi-Fi连接成功，但静态IP配置失败\n"
-                        "网络可能无法正常访问");
-                    statusBar()->showMessage("静态IP配置失败");
-                }
-            }
+                // 连接成功，进行IP配置
+                configureIpAfterConnection(activeInfo.uuid, wifiName);
+            });
         });
     } else {
-        QMessageBox::critical(this, "错误", "Wi-Fi 连接失败");
+        QMessageBox::critical(this, "错误", "Wi-Fi 连接失败，请检查网络设置");
         statusBar()->showMessage("Wi-Fi连接失败");
+    }
+}
+
+// 新增辅助函数：连接成功后配置IP
+void MainWindow::configureIpAfterConnection(const QString &connectionUuid, const QString &wifiName)
+{
+    if (m_dhcpCheckBox->isChecked()) {
+        if (m_wifiManager->configureDhcp(connectionUuid)) {
+            QMessageBox::information(this, "成功", 
+                QString("网络配置完成！\n"
+                       "Wi-Fi: %1\n"
+                       "IP分配方式: DHCP").arg(wifiName));
+            statusBar()->showMessage("网络配置完成 - DHCP模式");
+            
+            // 刷新网络状态显示
+            refreshNetworkStatus();
+        } else {
+            QMessageBox::warning(this, "警告", 
+                "Wi-Fi连接成功，但DHCP配置失败\n"
+                "网络可能无法正常访问");
+            statusBar()->showMessage("DHCP配置失败");
+        }
+    } else {
+        QString ip = m_ipEdit->text().trimmed();
+        QString netmask = m_netmaskEdit->text().trimmed();
+        QString gateway = m_gatewayEdit->text().trimmed();
+        
+        if (ip.isEmpty() || netmask.isEmpty() || gateway.isEmpty()) {
+            QMessageBox::warning(this, "警告", "请填写完整的静态 IP 信息");
+            statusBar()->showMessage("静态IP信息不完整");
+            return;
+        }
+        
+        if (m_wifiManager->configureStaticIp(connectionUuid, ip, netmask, gateway)) {
+            QMessageBox::information(this, "成功", 
+                QString("网络配置完成！\n"
+                       "Wi-Fi: %1\n"
+                       "IP地址: %2\n"
+                       "网关: %3").arg(wifiName).arg(ip).arg(gateway));
+            statusBar()->showMessage("网络配置完成 - 静态IP: " + ip);
+            
+            // 刷新网络状态显示
+            refreshNetworkStatus();
+        } else {
+            QMessageBox::warning(this, "警告", 
+                "Wi-Fi连接成功，但静态IP配置失败\n"
+                "网络可能无法正常访问");
+            statusBar()->showMessage("静态IP配置失败");
+        }
     }
 }
 
@@ -656,7 +703,7 @@ void MainWindow::setupNetworkStatusView()
     buttonLayout->addStretch();
     buttonLayout->addWidget(m_refreshStatusButton);
     buttonLayout->addWidget(m_backStatusButton);
-    
+
     // 添加到主布局
     mainLayout->addWidget(titleLabel);
     mainLayout->addWidget(statusGroup);
@@ -711,7 +758,7 @@ void MainWindow::refreshNetworkStatus()
         return;
     }
     
-    qDebug() << "=== 开始刷新网络状态 ===";
+    // qDebug() << "=== 开始刷新网络状态 ===";
         // 强制刷新所有信息
     m_wifiManager->refreshAllInfo();
     
@@ -726,14 +773,14 @@ void MainWindow::refreshNetworkStatus()
     QString macAddress = m_wifiManager->getMacAddress();
     QString signalStrength = m_wifiManager->getSignalStrength();
     
-    qDebug() << "获取到的网络状态:";
-    qDebug() << "  SSID:" << currentSsid;
-    qDebug() << "  IP:" << ipAddress;
-    qDebug() << "  掩码:" << netmask;
-    qDebug() << "  网关:" << gateway;
-    qDebug() << "  DHCP:" << isDhcp;
-    qDebug() << "  MAC:" << macAddress;
-    qDebug() << "  信号:" << signalStrength;
+    // qDebug() << "获取到的网络状态:";
+    // qDebug() << "  SSID:" << currentSsid;
+    // qDebug() << "  IP:" << ipAddress;
+    // qDebug() << "  掩码:" << netmask;
+    // qDebug() << "  网关:" << gateway;
+    // qDebug() << "  DHCP:" << isDhcp;
+    // qDebug() << "  MAC:" << macAddress;
+    // qDebug() << "  信号:" << signalStrength;
     
     // 更新显示
     if (currentSsid.isEmpty()) {
@@ -837,7 +884,7 @@ void MainWindow::refreshNetworkStatus()
     setLabelText(m_statusMacLabel, macAddress);
     setLabelText(m_statusSignalLabel, signalStrength);
     
-    qDebug() << "=== 网络状态刷新完成 ===";
+    // qDebug() << "=== 网络状态刷新完成 ===";
 }
 
 // // 获取MAC地址
@@ -931,7 +978,7 @@ void MainWindow::refreshNetworkStatus()
 
 void MainWindow::onShowWifiSettings()
 {
-    qDebug() << "进入 onShowWifiSettings()";
+    // qDebug() << "进入 onShowWifiSettings()";
     m_stackedWidget->setCurrentWidget(m_wifiWidget);
     statusBar()->showMessage("网络设置界面");
     // updateCurrentWifiInfo(""); // 每次进入都刷新
@@ -947,7 +994,7 @@ void MainWindow::onShowWifiSettings()
             m_virtualKeyboard->move(globalPos);
         }
     }
-    qDebug() << "onShowWifiSettings() 完成";
+    // qDebug() << "onShowWifiSettings() 完成";
 }
 
 void MainWindow::updateCurrentWifiInfo(const QString &state)
@@ -998,7 +1045,7 @@ void MainWindow::updateCurrentWifiInfo(const QString &state)
 // 新增：设置虚拟键盘
 void MainWindow::setupVirtualKeyboard()
 {
-    qDebug() << "开始设置虚拟键盘";
+    // qDebug() << "开始设置虚拟键盘";
     m_virtualKeyboard = new VirtualKeyboard(this);
     m_virtualKeyboard->hide();  // 初始隐藏
     
@@ -1008,7 +1055,7 @@ void MainWindow::setupVirtualKeyboard()
     m_netmaskEdit->installEventFilter(this);
     m_gatewayEdit->installEventFilter(this);
     m_wifiNameEdit->installEventFilter(this);
-    qDebug() << "虚拟键盘设置完成";
+    // qDebug() << "虚拟键盘设置完成";
 }
 
 
@@ -1016,11 +1063,11 @@ void MainWindow::setupVirtualKeyboard()
 bool MainWindow::eventFilter(QObject *obj, QEvent *event)
 {
     if (event->type() == QEvent::FocusIn) {
-        qDebug() << "焦点进入事件，对象:" << obj;
+        // qDebug() << "焦点进入事件，对象:" << obj;
         
         QLineEdit *lineEdit = qobject_cast<QLineEdit*>(obj);
         if (lineEdit && m_virtualKeyboard) {
-            qDebug() << "找到 QLineEdit，显示虚拟键盘";
+            // qDebug() << "找到 QLineEdit，显示虚拟键盘";
             
             // 设置当前目标输入框
             m_virtualKeyboard->setTargetLineEdit(lineEdit);
@@ -1067,4 +1114,64 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *event)
     }
     
     return QMainWindow::eventFilter(obj, event);
+}
+
+void MainWindow::onWifiError(const QString &errorMessage)
+{
+    qDebug() << "WiFi错误:" << errorMessage;
+    QMessageBox::warning(this, "网络错误", errorMessage);
+    statusBar()->showMessage("错误: " + errorMessage);
+}
+
+void MainWindow::onClearWifiSettings()
+{
+    if (!m_wifiManager) {
+        QMessageBox::warning(this, "警告", "Wi-Fi 管理器未初始化");
+        return;
+    }
+    
+    // 确认清除
+    QMessageBox::StandardButton reply;
+    reply = QMessageBox::question(this, "确认清除", 
+                "确定要清除所有已保存的Wi-Fi设置吗？",
+                QMessageBox::Yes | QMessageBox::No);
+    
+    m_wifiManager->clearAllWifiConnections();
+    // if (reply == QMessageBox::Yes) {
+    //     if (m_wifiManager->clearAllWifiConnections()) {
+    //         QMessageBox::information(this, "成功", "已清除所有Wi-Fi连接");
+    //         statusBar()->showMessage("已清除Wi-Fi连接");
+    //         // 刷新列表和状态
+    //         refreshWifiList();
+    //         refreshNetworkStatus();
+    //     } else {
+    //         QMessageBox::warning(this, "失败", "清除Wi-Fi设置失败");
+    //         statusBar()->showMessage("清除Wi-Fi设置失败");
+    //     }
+    // }
+}
+void MainWindow::onDisconnectWifi(){
+    if (!m_wifiManager) {
+        QMessageBox::warning(this, "警告", "Wi-Fi 管理器未初始化");
+        return;
+    }
+    
+    // 确认断开连接
+    QMessageBox::StandardButton reply;
+    reply = QMessageBox::question(this, "确认断开", 
+                "确定要断开当前的Wi-Fi连接吗？",
+                QMessageBox::Yes | QMessageBox::No);
+    
+    if (reply == QMessageBox::Yes) {
+        if (m_wifiManager->disconnectCurrentWifi()) {
+            QMessageBox::information(this, "成功", "已断开Wi-Fi连接");
+            statusBar()->showMessage("已断开Wi-Fi连接");
+            // 刷新列表和状态
+            refreshWifiList();
+            refreshNetworkStatus();
+        } else {
+            QMessageBox::warning(this, "失败", "断开Wi-Fi连接失败");
+            statusBar()->showMessage("断开Wi-Fi连接失败");
+        }
+    }
 }

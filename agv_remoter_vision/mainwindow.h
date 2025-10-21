@@ -45,11 +45,13 @@ private slots:
     void onDhcpToggled(bool enabled);
     void onRefreshWifiList();
     void updateCurrentWifiInfo(const QString &state);
+    void onWifiError(const QString &errorMessage);
+    void onClearWifiSettings(); // 
+    void onDisconnectWifi(); // 新增：断开WiFi连接
     // void onLineEditFocused();  // 新增：处理输入框焦点事件
     // void onSettingsClicked();
 
 private:
-    
     // 菜单栏相关
     QMenu *m_cameraMenu;
     QMenu *m_networkMenu;
@@ -82,6 +84,8 @@ private:
     QPushButton *m_connectButton;
     QPushButton *m_refreshButton;
     QPushButton *m_backButton;
+    QPushButton *m_clearWifiButton; // 新增：清除WiFi按钮
+    QPushButton *m_disconnectButton; // 新增：断开连接按钮
 
     // 网络状态视图组件
     QLabel *m_statusSsidLabel;
@@ -105,6 +109,7 @@ private:
     void refreshNetworkStatus();    // 新增：刷新网络状态信息
     void refreshWifiList();
     void applyWifiSettings();
+    void configureIpAfterConnection(const QString &connectionUuid, const QString &wifiName);
 
     // 新增：辅助方法声明
     // QString getMacAddress();
