@@ -1,0 +1,25 @@
+[Unit]
+Description=AGV Remoter Vision QT Application
+After=multi-user.target
+After=getty.target
+
+# 关键配置：与getty服务冲突，并在getty之前启动
+Conflicts=getty@tty1.service
+Before=getty@tty1.service
+
+[Service]
+Type=simple
+User=orangepi
+Group=orangepi
+WorkingDirectory=/home/orangepi/agv_remoter_vision
+
+# 智能启动脚本
+ExecStart=/home/orangepi/agv_remoter_vision/start_qt_smart.sh
+
+Restart=always
+RestartSec=10
+StartLimitInterval=60s
+StartLimitBurst=3
+
+[Install]
+WantedBy=multi-user.target
