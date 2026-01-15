@@ -40,15 +40,15 @@ QMAKE_CXXFLAGS += -g
 SOURCES += \
     main.cpp \
     mainwindow.cpp \
-    camerathread.cpp \
     wifimanager_dbus.cpp \
-    virtualkeyboard.cpp
+    virtualkeyboard.cpp \
+    cameramanager.cpp
 
 HEADERS += \
     mainwindow.h \
-    camerathread.h \
     wifimanager_dbus.h \
-    virtualkeyboard.h
+    virtualkeyboard.h \
+    cameramanager.h
 
 # 复制MvCameraControl.h到项目目录（或者使用原始路径）
 # 如果直接使用SDK的头文件，确保INCLUDEPATH设置正确

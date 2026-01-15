@@ -1,0 +1,13 @@
+{
+  "configurations": [
+    {
+      "name": "agv_remoter_vision",
+      "includePath": [
+        "${workspaceFolder}",
+        "/opt/MVS/include"
+      ],
+      "compilerPath": "/usr/bin/clang-18",
+    }
+  ],
+  "version": 4
+}

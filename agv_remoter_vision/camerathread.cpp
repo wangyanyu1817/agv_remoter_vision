@@ -90,7 +90,7 @@ bool CameraThread::openCamera()
     if (nRet != MV_OK) {
         qDebug() << "设置触发模式失败";
     }
-    
+
     // 开始取流
     nRet = MV_CC_StartGrabbing(m_cameraHandle);
     if (nRet != MV_OK) {

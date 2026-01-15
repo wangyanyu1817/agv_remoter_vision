@@ -1,6 +1,8 @@
 #include "mainwindow.h"
-#include "camerathread.h"
+// #include "camerathread.h"
+#include "cameramanager.h"
 #include "wifimanager_dbus.h"
+#include <QTextEdit>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QWidget>
@@ -18,6 +20,7 @@
 #include <QNetworkInterface>  // 确保包含这个头文件
 #include <QProcess>
 #include <QScreen>
+#include <QDialogButtonBox>
 
 // 删除重复的构造函数
 // WifiSettingsDialog::WifiSettingsDialog(QWidget *parent)
@@ -28,9 +31,11 @@
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent), 
-      m_cameraThread(nullptr),
+    //   m_cameraThread(nullptr),
       m_wifiManager(nullptr),
-        m_virtualKeyboard(nullptr)
+        m_virtualKeyboard(nullptr),
+      m_cameraManager(nullptr),
+      m_currentCameraIndex(-1)
 {
     // qDebug() << "MainWindow 构造函数开始";
     // 初始化Wi-Fi管理器
@@ -64,14 +69,352 @@ MainWindow::MainWindow(QWidget *parent)
     connect(refreshTimer, &QTimer::timeout, this, &MainWindow::refreshNetworkStatus);
     refreshTimer->start(10000); // 10秒
 
-    // qDebug() << "MainWindow 构造函数完成";
+    // 初始化相机管理器
+    m_cameraManager = new CameraManager(this);
+    connect(m_cameraManager, &CameraManager::cameraActivated,
+            this, &MainWindow::onCameraActivated);
+    connect(m_cameraManager, &CameraManager::cameraImageReady,
+            this, &MainWindow::onCameraImageReady);
+    connect(m_cameraManager, &CameraManager::cameraErrorOccurred,
+            this, &MainWindow::onCameraErrorOccurred);
+    connect(m_cameraManager, &CameraManager::cameraListUpdated,
+            this, &MainWindow::onCameraListUpdated);
+    
+    // 设置相机管理UI
+    // setupCameraManagement();
+    setupCameraSwitchUI();
+
+    qDebug() << "MainWindow 构造函数完成";
 }
 
 MainWindow::~MainWindow()
 {
-    if (m_cameraThread) {
-        m_cameraThread->stopCamera();
+    m_cameraManager->stopAllCameras();
+    // 停止相机 
+
+    // if (m_cameraThread) {
+    //     m_cameraThread->stopCamera();
+    // }
+}
+
+// void MainWindow::setupCameraManagement()
+// {
+//     // 相机状态定时器
+//     QTimer *cameraStatusTimer = new QTimer(this);
+//     connect(cameraStatusTimer, &QTimer::timeout, this, &MainWindow::updateCameraStatus);
+//     cameraStatusTimer->start(1000); // 1秒刷新一次
+
+//     // 初始化相机列表
+//     refreshCameraList();
+// }
+
+void MainWindow::setupCameraSwitchUI()
+{
+    // 创建相机切换菜单
+    m_cameraSwitchMenu = menuBar()->addMenu("相机切换");
+
+    // QMenu *cameraListMenu = new QMenu("选择相机", this);
+    // m_cameraSwitchMenu->addMenu(cameraListMenu);
+
+    // 添加快捷键动作
+    m_nextCameraAction = new QAction("下一个相机", this);
+    m_nextCameraAction->setShortcut(QKeySequence("Ctrl+N"));
+    connect(m_nextCameraAction, &QAction::triggered,
+            this, &MainWindow::onNextCamera);
+    m_cameraSwitchMenu->addAction(m_nextCameraAction);
+
+    m_prevCameraAction = new QAction("上一个相机", this);
+    m_prevCameraAction->setShortcut(QKeySequence("Ctrl+P"));
+    connect(m_prevCameraAction, &QAction::triggered,
+            this, &MainWindow::onPreviousCamera);
+    m_cameraSwitchMenu->addAction(m_prevCameraAction);
+    m_cameraSwitchMenu->addSeparator();
+
+    // 刷新相机列表
+    QAction *refreshCameraAction = new QAction("刷新相机列表", this);
+    refreshCameraAction->setShortcut(QKeySequence("F5"));
+    connect(refreshCameraAction, &QAction::triggered,
+            this, &MainWindow::refreshCameraList);
+    m_cameraSwitchMenu->addAction(refreshCameraAction);
+
+    // 相机信息动作
+    QAction *cameraInfoAction = new QAction("显示相机信息", this);
+    connect(cameraInfoAction, &QAction::triggered,
+            this, &MainWindow::showCameraInfoDialog);
+    m_cameraSwitchMenu->addAction(cameraInfoAction);
+
+    // 相机信息显示标签
+    m_cameraActionGroup = new QActionGroup(this);
+    m_cameraActionGroup->setExclusive(true);
+}
+
+void MainWindow::onNextCamera()
+{
+    if(m_cameraManager)
+    {
+        m_cameraManager->switchToNextCamera();
     }
+}
+
+void MainWindow::onPreviousCamera()
+{
+    if(m_cameraManager && m_cameraManager->getCameraCount() > 1)
+    {
+        int currentIndex = m_cameraManager->getActiveCameraIndex();
+        int newIndex = (currentIndex - 1 + m_cameraManager->getCameraCount()) % m_cameraManager->getCameraCount();
+        m_cameraManager->setActiveCamera(newIndex);
+    }
+}
+
+void MainWindow::onCameraActivated(int cameraIndex)
+{
+    // 参数检查
+    if (cameraIndex < 0 || cameraIndex >= m_cameraManager->getCameraCount()) {
+        qDebug() << "无效的相机索引:" << cameraIndex;
+        return;
+    }
+    m_currentCameraIndex = cameraIndex;
+    updateCameraInfoDisplay();
+
+    statusBar()->showMessage(QString("已切换到相机 %1").arg(cameraIndex));
+}
+
+void MainWindow::onCameraImageReady(int cameraIndex, const QImage &image)
+{
+    // 仅显示当前激活相机的图像
+    if (cameraIndex == m_currentCameraIndex) {
+        if (!image.isNull()) {
+            onNewImage(image);
+        }
+    }
+}
+
+void MainWindow::onCameraErrorOccurred(int cameraIndex, const QString &error)
+{
+    QMessageBox::warning(this, "相机错误",
+                         QString("相机 %1 出现错误：%2").arg(cameraIndex).arg(error));
+    if (cameraIndex == m_currentCameraIndex) {
+        m_cameraManager->switchToNextCamera();
+    }
+}
+
+void MainWindow::refreshCameraList()
+{
+    qDebug() << Q_FUNC_INFO << "1. 刷新相机列表";
+    if (!m_cameraManager) return;
+    qDebug() << "2. 调用 enumerateCameras";
+    m_cameraManager->enumerateCameras();
+}
+
+void MainWindow::updateCameraMenu()
+{
+    qDebug() << Q_FUNC_INFO << "更新相机菜单";
+    if (!m_cameraSwitchMenu || !m_cameraManager) return;
+
+    // 清空旧相机列表
+    qDebug() << "清空旧相机列表";
+    QList<QAction*> actions = m_cameraSwitchMenu->actions();
+    foreach (QAction *action, actions) {
+        if (action->data().isValid()) {
+            m_cameraSwitchMenu->removeAction(action);
+            m_cameraActionGroup->removeAction(action);
+            delete action;  
+        }
+    }
+
+    // 添加新相机列表
+    qDebug() << "添加新相机列表";
+    int cameraCount = m_cameraManager->getCameraCount();
+    if (cameraCount == 0) {
+        QAction *noCameraAction = new QAction("未检测到相机", this);
+        noCameraAction->setEnabled(false);
+        m_cameraSwitchMenu->addAction(noCameraAction);
+        return;
+    }
+
+    m_cameraSwitchMenu->addSeparator();
+
+    for (int i = 0; i < cameraCount; ++i) {
+        qDebug() << QString("创建相机菜单项: 相机 %1").arg(i);
+        QString cameraName = m_cameraManager->getCameraName(i);
+        qDebug() << QString("相机名称: %1").arg(cameraName);
+        QAction *cameraAction = new QAction(cameraName, this);
+        qDebug() << QString("设置相机菜单项数据: %1").arg(i);
+        cameraAction->setData(i);
+        qDebug() << "设置相机菜单项为可选中";
+        cameraAction->setCheckable(true);
+        qDebug() << "检查当前相机索引";
+        if (i == m_currentCameraIndex) {
+            cameraAction->setChecked(true);
+        }
+        qDebug() << "将相机菜单项添加到动作组中";
+        cameraAction->setActionGroup(m_cameraActionGroup);
+        qDebug() << "连接相机菜单项触发信号";
+        connect(cameraAction, &QAction::triggered, [this, i]() {
+            onCameraSelected(i);
+        });
+        qDebug() << "将相机菜单项添加到相机切换菜单中";
+        m_cameraSwitchMenu->addAction(cameraAction);
+    }
+    qDebug() << "相机菜单更新完成";
+}
+
+void MainWindow::onCameraSelected(int cameraIndex)
+{
+    qDebug() << Q_FUNC_INFO << QString("尝试切换到相机 %1").arg(cameraIndex);
+    
+    // 参数检查
+    if (cameraIndex < 0) {
+        qWarning() << "无效的相机索引:" << cameraIndex;
+        return;
+    }
+    
+    if (!m_cameraManager) {
+        qWarning() << "相机管理器未初始化";
+        QMessageBox::critical(this, "错误", "相机管理器未初始化");
+        return;
+    }
+    
+    // 检查相机是否存在
+    int cameraCount = m_cameraManager->getCameraCount();
+    if (cameraIndex >= cameraCount) {
+        qWarning() << QString("相机索引 %1 超出范围 (共 %2 个相机)").arg(cameraIndex).arg(cameraCount);
+        QMessageBox::warning(this, "错误", 
+            QString("相机 %1 不存在").arg(cameraIndex));
+        return;
+    }
+    
+    // 如果已经是当前相机，不需要切换
+    if (cameraIndex == m_currentCameraIndex) {
+        qDebug() << "已是当前相机，无需切换";
+        return;
+    }
+
+    // 断开当前相机连接（如果有）
+    if (m_currentCameraIndex >= 0) {
+        m_cameraManager->disconnectCamera(m_currentCameraIndex);
+    }
+    // 尝试连接相机
+    m_cameraManager->connectCamera(cameraIndex);
+    // 检查相机连接状态
+    CameraStatus status = m_cameraManager->getCameraStatus(cameraIndex);
+    if (status != CAMERA_CONNECTED) {
+        qDebug() << QString("相机 %1 未连接，无法切换").arg(cameraIndex);
+        QMessageBox::warning(this, "错误", 
+            QString("相机 %1 未连接，无法切换").arg(cameraIndex));
+        return;
+    }
+    
+    // 切换到新相机
+    m_cameraManager->setActiveCamera(cameraIndex);
+    // 更新菜单选中状态
+    updateCameraMenuSelection(cameraIndex);
+}
+
+void MainWindow::updateCameraMenuSelection(int cameraIndex)
+{
+    // 更新所有动作的选中状态
+    QList<QAction*> actions = m_cameraActionGroup->actions();
+    for (QAction *action : actions) {
+        bool ok;
+        int idx = action->data().toInt(&ok);
+        if (ok) {
+            action->setChecked(idx == cameraIndex);
+        }
+    }
+}
+
+void MainWindow::updateCameraInfoDisplay()
+{
+    qDebug() << Q_FUNC_INFO << "更新相机信息显示";
+    if (!m_cameraManager ) return;
+
+    qDebug() << "获取相机数量和当前激活相机索引";
+    int cameraCount = m_cameraManager->getCameraCount();
+    qDebug() << QString("相机数量: %1").arg(cameraCount);
+    int activeIndex = m_cameraManager->getActiveCameraIndex();
+
+    if (cameraCount == 0) {
+        qDebug() << "无相机连接，更新状态栏显示";
+        statusBar()->showMessage("未检测到相机");
+        // m_nextCameraBtn->setVisible(false);
+        // m_prevCameraBtn->setVisible(false);
+    } else if (cameraCount == 1) {
+        qDebug() << "仅有一台相机，更新状态栏显示";
+        QString cameraName = m_cameraManager->getCameraName(activeIndex);
+        statusBar()->showMessage(
+            QString("相机 1/1: %1")
+            .arg(cameraName)
+        );
+        // m_nextCameraBtn->setVisible(false);
+        // m_prevCameraBtn->setVisible(false);
+    } else {
+        qDebug() << "多台相机连接，更新状态栏显示";
+        QString cameraName = m_cameraManager->getCameraName(activeIndex);
+        statusBar()->showMessage(
+            QString("相机 %1/%2: %3")
+            .arg(activeIndex + 1)
+            .arg(cameraCount)
+            .arg(cameraName)
+        );
+        // m_nextCameraBtn->setVisible(true);
+        // m_prevCameraBtn->setVisible(true);
+    }
+
+    updateCameraMenu();
+}
+
+void MainWindow::updateCameraStatus()
+{
+    if (!m_cameraManager) return;
+
+    for (int i = 0; i < m_cameraManager->getCameraCount(); ++i) {
+        QString status = m_cameraManager->getCameraStatusString(i);
+        qDebug() << QString("相机 %1 状态: %2").arg(i).arg(status);
+    }
+}
+
+void MainWindow::showCameraInfoDialog()
+{
+    if (!m_cameraManager) return;
+
+    QDialog infoDialog(this);
+    infoDialog.setWindowTitle("相机信息");
+    infoDialog.resize(400, 300);
+
+    QVBoxLayout *layout = new QVBoxLayout(&infoDialog);
+    QTextEdit *infoTextEdit = new QTextEdit(&infoDialog);
+    infoTextEdit->setReadOnly(true);
+
+    QString infoText;
+    int cameraCount = m_cameraManager->getCameraCount();
+    if (cameraCount == 0) {
+        infoText = "未检测到相机";
+    } else {
+        for (int i = 0; i < cameraCount; ++i) {
+            QString cameraName = m_cameraManager->getCameraName(i);
+            QString status = m_cameraManager->getCameraStatusString(i);
+            infoText += QString("相机 %1: %2\n状态: %3\n\n")
+                    .arg(i)
+                    .arg(cameraName)
+                    .arg(status);
+        }
+    }
+
+    infoTextEdit->setText(infoText);
+    layout->addWidget(infoTextEdit);
+
+    // 添加按钮区域
+    QDialogButtonBox *buttonBox = new QDialogButtonBox(&infoDialog);
+    QPushButton *okButton = buttonBox->addButton(QDialogButtonBox::Ok);
+    okButton->setText("确定");
+    
+    layout->addWidget(buttonBox);
+
+    // 连接按钮信号
+    QObject::connect(buttonBox, &QDialogButtonBox::accepted, &infoDialog, &QDialog::accept);
+
+    infoDialog.exec();
 }
 
 void MainWindow::setupCameraView()
@@ -350,42 +693,49 @@ void MainWindow::setupUI()
 }
 
 
+
 void MainWindow::onStartCamera()
 {
-    if (!m_cameraThread) {
-        m_cameraThread = new CameraThread(this);
-        connect(m_cameraThread, &CameraThread::newImage, this, &MainWindow::onNewImage);
-        connect(m_cameraThread, &QThread::finished, m_cameraThread, &QObject::deleteLater);
-        connect(m_cameraThread, &CameraThread::cameraError, this, &MainWindow::onCameraError);
+    if (!m_cameraManager) {
+        return;
     }
-    
-    if (m_cameraThread->initCamera()) {
-        m_cameraThread->start();
+
+    int activeIndex = m_cameraManager->getActiveCameraIndex();
+    if (activeIndex < 0) {
+        QMessageBox::warning(this, "警告", "未选择相机");
+        return;
+    }
+    if (m_cameraManager->startAcquisition(activeIndex)) {
         m_startCameraAction->setEnabled(false);
         m_stopCameraAction->setEnabled(true);
-        statusBar()->showMessage("相机采集运行中...");
+        statusBar()->showMessage(QString("相机 %1 采集运行中...").arg(activeIndex));
         
         // 清除提示文本
         m_imageLabel->setText("");
         m_imageLabel->setStyleSheet("QLabel { background-color: black; border: 2px solid #cccccc; }");
     } else {
-        QMessageBox::critical(this, "错误", "相机初始化失败");
+        QMessageBox::critical(this, "错误", "相机启动采集失败");
     }
 }
 
+
 void MainWindow::onStopCamera()
 {
-    if (m_cameraThread) {
-        m_cameraThread->stopCamera();
-        m_cameraThread = nullptr;
-        m_startCameraAction->setEnabled(true);
-        m_stopCameraAction->setEnabled(false);
-        statusBar()->showMessage("相机已停止");
-        
-        // 恢复提示文本
-        m_imageLabel->setText("请从菜单栏选择【相机】->【开始采集】来启动相机");
-        m_imageLabel->setStyleSheet("QLabel { background-color: black; color: white; font-size: 18px; border: 2px solid #cccccc; }");
+    if (!m_cameraManager) {
+        return;
     }
+
+    int activeIndex = m_cameraManager->getActiveCameraIndex();
+    if (activeIndex < 0) {
+        // QMessageBox::warning(this, "警告", "未选择相机");
+        return;
+    }
+    m_cameraManager->stopAcquisition(activeIndex);
+    m_startCameraAction->setEnabled(true);
+    m_stopCameraAction->setEnabled(false);
+    statusBar()->showMessage(QString("相机 %1 已停止").arg(activeIndex));
+    m_imageLabel->setText("请从菜单栏选择【相机】->【开始采集】来启动相机");
+    m_imageLabel->setStyleSheet("QLabel { background-color: black; color: white; font-size: 16px; border: 1px solid #cccccc; }");
 }
 
 void MainWindow::onNewImage(const QImage &image)
@@ -396,6 +746,12 @@ void MainWindow::onNewImage(const QImage &image)
         pixmap = pixmap.scaled(m_imageLabel->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation);
         m_imageLabel->setPixmap(pixmap);
     }
+}
+
+void MainWindow::onCameraListUpdated()
+{
+    // 这里根据当前相机索引更新显示
+    updateCameraInfoDisplay();
 }
 
 void MainWindow::onCameraError(const QString &error)
@@ -424,10 +780,11 @@ void MainWindow::onExitApplication()
                                 QMessageBox::Yes | QMessageBox::No);
     
     if (reply == QMessageBox::Yes) {
-        // 停止相机
-        if (m_cameraThread) {
-            m_cameraThread->stopCamera();
-        }
+        // // 停止相机
+        m_cameraManager->stopAllCameras();
+        // if (m_cameraThread) {
+        //     m_cameraThread->stopCamera();
+        // }
         // QApplication::quit();
         // QProcess::exec("poweroff"); // 关机命令
     }

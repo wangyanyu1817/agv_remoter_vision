@@ -17,6 +17,7 @@
 #include <QEvent>
 #include "wifimanager_dbus.h"
 #include "virtualkeyboard.h"  // 添加虚拟键盘头文件
+#include "cameramanager.h"
 
 
 class CameraThread;
@@ -51,6 +52,18 @@ private slots:
     // void onLineEditFocused();  // 新增：处理输入框焦点事件
     // void onSettingsClicked();
 
+    // 多相机相关槽函数
+    void onNextCamera();
+    void onPreviousCamera();
+    void onCameraSelected(int cameraIndex);
+    void updateCameraMenuSelection(int cameraIndex);
+    void onCameraActivated(int cameraIndex);
+    void onCameraImageReady(int cameraIndex, const QImage &image);
+    void onCameraErrorOccurred(int cameraIndex, const QString &error);
+    void onCameraListUpdated();
+    void updateCameraStatus();
+    void refreshCameraList();
+
 private:
     // 菜单栏相关
     QMenu *m_cameraMenu;
@@ -71,6 +84,22 @@ private:
     // 相机视图组件
     QLabel *m_imageLabel;
     CameraThread *m_cameraThread;
+    // 多相机管理相关
+    QList<int> m_cameraList;
+    int m_currentCameraIndex;
+    CameraManager *m_cameraManager;
+    
+    // 相机切换UI
+    QMenu *m_cameraSwitchMenu;
+    QActionGroup *m_cameraActionGroup;
+    QAction *m_nextCameraAction;
+    QAction *m_prevCameraAction;
+    // QLabel *m_cameraInfoLabel;
+    // QPushButton *m_nextCameraBtn;
+    // QPushButton *m_prevCameraBtn;
+    
+    // 相机状态
+    QTimer *m_cameraStatusTimer;
 
     // WiFi视图组件
     QListWidget *m_wifiList;
@@ -118,6 +147,14 @@ private:
     // QLabel* createStatusLabel(const QString &text);
     void setupVirtualKeyboard();  // 新增：设置虚拟键盘
     bool eventFilter(QObject *obj, QEvent *event) override;
+    
+    // 多相机相关私有函数
+    void setupCameraManagement();
+    void setupCameraSwitchUI();
+    void updateCameraInfoDisplay();
+    void createCameraSwitchMenu();
+    void updateCameraMenu();
+    void showCameraInfoDialog();
 };
 
 #endif // MAINWINDOW_H
