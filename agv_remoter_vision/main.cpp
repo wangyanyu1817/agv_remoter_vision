@@ -2,6 +2,7 @@
 #include <QApplication>
 #include <QDebug>
 #include <QProcess>
+#include <QLoggingCategory>
 
 int main(int argc, char *argv[])
 {
@@ -17,6 +18,25 @@ int main(int argc, char *argv[])
 
     QApplication a(argc, argv);
     
+        // 检查是否有调试参数
+    bool debugMode = false;
+    for (int i = 1; i < argc; ++i) {
+        if (QString(argv[i]) == "--debug" || QString(argv[i]) == "-d") {
+            debugMode = true;
+        }
+    }
+    
+    debugMode = true;
+    // 根据参数设置日志级别
+    if (debugMode) {
+        // 启用所有日志
+        QLoggingCategory::defaultCategory()->setEnabled(QtDebugMsg, true);
+    } else {
+        // 只显示警告和错误
+        QLoggingCategory::defaultCategory()->setEnabled(QtDebugMsg, false);
+        QLoggingCategory::defaultCategory()->setEnabled(QtInfoMsg, false);
+    }
+
     MainWindow w;
     w.show();
     

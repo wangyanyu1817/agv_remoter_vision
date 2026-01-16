@@ -56,8 +56,8 @@ private slots:
     void onNextCamera();
     void onPreviousCamera();
     void onCameraSelected(int cameraIndex);
+    // void onCameraActivated(int cameraIndex);
     void updateCameraMenuSelection(int cameraIndex);
-    void onCameraActivated(int cameraIndex);
     void onCameraImageReady(int cameraIndex, const QImage &image);
     void onCameraErrorOccurred(int cameraIndex, const QString &error);
     void onCameraListUpdated();
@@ -70,7 +70,7 @@ private:
     QMenu *m_networkMenu;
     QMenu *m_systemMenu;
     QAction *m_startCameraAction;
-    QAction *m_stopCameraAction;
+    // QAction *m_stopCameraAction;
     QAction *m_wifiSettingsAction;
     QAction *m_networkStatusAction; // 新增：网络状态动作
     QAction *m_exitAction;
@@ -83,7 +83,7 @@ private:
     
     // 相机视图组件
     QLabel *m_imageLabel;
-    CameraThread *m_cameraThread;
+    // CameraThread *m_cameraThread;
     // 多相机管理相关
     QList<int> m_cameraList;
     int m_currentCameraIndex;
@@ -94,6 +94,7 @@ private:
     QActionGroup *m_cameraActionGroup;
     QAction *m_nextCameraAction;
     QAction *m_prevCameraAction;
+    QAction *m_stopCameraAction;
     // QLabel *m_cameraInfoLabel;
     // QPushButton *m_nextCameraBtn;
     // QPushButton *m_prevCameraBtn;
@@ -155,6 +156,7 @@ private:
     void createCameraSwitchMenu();
     void updateCameraMenu();
     void showCameraInfoDialog();
+    void checkObjectPointers();
 };
 
 #endif // MAINWINDOW_H

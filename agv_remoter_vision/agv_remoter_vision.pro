@@ -7,6 +7,11 @@ TEMPLATE = app
 # 设置C++标准
 CONFIG += c++11
 
+# 添加GDB调试支持
+CONFIG += debug
+CONFIG += separate_debug_info  # 可选：分离调试信息到单独文件
+CONFIG += gdb_index            # 可选：为GDB创建索引，加快调试速度
+
 # 根据你的Makefile配置库路径
 # 使用相对路径或环境变量
 MVCAM_INCLUDE = $$(MVCAM_COMMON_RUNENV)/../../include

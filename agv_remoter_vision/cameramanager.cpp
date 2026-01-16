@@ -35,13 +35,13 @@ QList<CameraDeviceInfo> CameraManager::enumerateCameras()
 
     qDebug() << "枚举相机开始...";
     if (!initializeSDK()) {
-        qDebug() << "SDK未初始化，无法枚举相机";
+        qCritical() << "SDK未初始化，无法枚举相机";
         return cameraList;
     }
 
     int nRet = MV_CC_EnumDevices(MV_GIGE_DEVICE, &rawDeviceList);
     if (nRet != MV_OK) {
-        qDebug() << "枚举相机失败，错误码:" << nRet;
+        qCritical() << "枚举相机失败，错误码:" << nRet;
         return cameraList;
     }
 
@@ -75,7 +75,7 @@ QList<CameraDeviceInfo> CameraManager::enumerateCameras()
             m_cameraStatus.insert(i, CAMERA_DISCONNECTED);
             cameraList.append(cameraInfo);
 
-            qDebug() << QString("检测到相机 %1: %2 (SN: %3, IP: %4)")
+            qInfo() << QString("检测到相机 %1: %2 (SN: %3, IP: %4)")
                             .arg(i)
                             .arg(cameraInfo.modelName)
                             .arg(cameraInfo.serialNumber)
@@ -93,7 +93,7 @@ bool CameraManager::connectCamera(int cameraIndex)
     {
         QMutexLocker locker(&m_mutex);
         if (!m_cameras.contains(cameraIndex)) {
-            qDebug() << "无效的相机索引:" << cameraIndex;
+            qCritical() << "无效的相机索引:" << cameraIndex;
             return false;
         }
         if (m_cameraStatus[cameraIndex] == CAMERA_CONNECTED ||
@@ -105,7 +105,7 @@ bool CameraManager::connectCamera(int cameraIndex)
         if (cameraIt != m_cameras.end()) {
             cameraInfo = &cameraIt.value();
         } else {
-            qDebug() << "无法找到相机信息:" << cameraIndex;
+            qCritical() << "无法找到相机信息:" << cameraIndex;
             return false;
         }
     }
@@ -125,12 +125,12 @@ bool CameraManager::disconnectCamera(int cameraIndex)
         QMutexLocker locker(&m_mutex);
 
         if (!m_cameras.contains(cameraIndex)) {
-            qDebug() << "无效的相机索引:" << cameraIndex;
+            qCritical() << "无效的相机索引:" << cameraIndex;
             return false;
         }
 
         if (m_cameraStatus[cameraIndex] == CAMERA_DISCONNECTED) {
-            qDebug() << "相机已断开:" << cameraIndex;
+            qInfo() << "相机已断开:" << cameraIndex;
             return true;
         }
     }
@@ -147,12 +147,12 @@ bool CameraManager::startAcquisition(int cameraIndex)
         QMutexLocker locker(&m_mutex);
 
         if (!m_cameras.contains(cameraIndex)) {
-            qDebug() << "无效的相机索引:" << cameraIndex;
+            qCritical() << "无效的相机索引:" << cameraIndex;
             return false;
         }
 
         if (m_cameraStatus[cameraIndex] == CAMERA_ACQUIRING) {
-            qDebug() << "相机已在采集:" << cameraIndex;
+            qCritical() << "相机已在采集:" << cameraIndex;
             return true;
         }
 
@@ -167,7 +167,7 @@ bool CameraManager::startAcquisition(int cameraIndex)
         if (!m_cameraThreads.contains(cameraIndex)) {
             void* cameraHandle = m_cameraHandles.value(cameraIndex, nullptr);
             if (!cameraHandle) {
-                qDebug() << "无效的相机句柄，无法启动采集:" << cameraIndex;
+                qCritical() << "无效的相机句柄，无法启动采集:" << cameraIndex;
                 return false;
             }
             CameraThread *cameraThread = new CameraThread(cameraHandle, cameraIndex, this);
@@ -204,17 +204,17 @@ bool CameraManager::stopAcquisition(int cameraIndex)
         QMutexLocker locker(&m_mutex);
 
         if (!m_cameras.contains(cameraIndex)) {
-            qDebug() << "无效的相机索引:" << cameraIndex;
+            qCritical() << "无效的相机索引:" << cameraIndex;
             return false;
         }
 
         if (m_cameraStatus[cameraIndex] != CAMERA_ACQUIRING) {
-            qDebug() << "相机未在采集:" << cameraIndex;
+            qCritical() << "相机未在采集:" << cameraIndex;
             return true;
         }
 
         if (!m_cameraThreads.contains(cameraIndex)) {
-            qDebug() << "相机线程不存在，无法停止采集:" << cameraIndex;
+            qInfo() << "相机线程不存在，无法停止采集:" << cameraIndex;
             return true;
         }
     }
@@ -256,25 +256,17 @@ void CameraManager::switchToNextCamera()
         if (m_cameras.isEmpty()) return;
     }
 
-    // 停止当前相机采集
-    if (m_activeCameraIndex >= 0 && m_cameraThreads.contains(m_activeCameraIndex)) {
-        stopAcquisition(m_activeCameraIndex);
-    }
-
     // 计算下一个相机索引
     QList<int> cameraIndices = m_cameras.keys();
     if (cameraIndices.isEmpty()) {
-        m_activeCameraIndex = -1;
+        qCritical() << "没有可用的相机进行切换";
         return;
     }
+    disconnectCamera(m_activeCameraIndex);
+    m_activeCameraIndex = (m_activeCameraIndex + 1) % cameraIndices.size();
+    connectCamera(m_activeCameraIndex);
 
-    int currentPos = cameraIndices.indexOf(m_activeCameraIndex);
-    int nextIndex = (currentPos + 1) % cameraIndices.size();
-    m_activeCameraIndex = cameraIndices[nextIndex];
-
-    // 启动下一个相机采集
-    startAcquisition(m_activeCameraIndex);
-    emit cameraActivated(m_activeCameraIndex);
+    setActiveCamera(m_activeCameraIndex);
 }
 
 void CameraManager::switchToPreviousCamera()
@@ -284,11 +276,6 @@ void CameraManager::switchToPreviousCamera()
         if (m_cameras.isEmpty()) return;
     }
 
-    // 停止当前相机采集
-    if (m_activeCameraIndex >= 0 && m_cameraThreads.contains(m_activeCameraIndex)) {
-        stopAcquisition(m_activeCameraIndex);
-    }
-
     // 计算上一个相机索引
     QList<int> cameraIndices = m_cameras.keys();
     if (cameraIndices.isEmpty()) {
@@ -296,13 +283,10 @@ void CameraManager::switchToPreviousCamera()
         return;
     }
 
-    int currentPos = cameraIndices.indexOf(m_activeCameraIndex);
-    int prevIndex = (currentPos - 1 + cameraIndices.size()) % cameraIndices.size();
-    m_activeCameraIndex = cameraIndices[prevIndex];
-
-    // 启动上一个相机采集
-    startAcquisition(m_activeCameraIndex);
-    emit cameraActivated(m_activeCameraIndex);
+    disconnectCamera(m_activeCameraIndex);
+    m_activeCameraIndex = (m_activeCameraIndex - 1 + cameraIndices.size()) % cameraIndices.size();
+    connectCamera(m_activeCameraIndex);
+    setActiveCamera(m_activeCameraIndex);
 }
 
 void CameraManager::setActiveCamera(int cameraIndex)
@@ -322,7 +306,7 @@ void CameraManager::setActiveCamera(int cameraIndex)
 
     m_activeCameraIndex = cameraIndex;
     startAcquisition(m_activeCameraIndex);
-    emit cameraActivated(m_activeCameraIndex);
+    // emit cameraActivated(m_activeCameraIndex);
 }
 
 int CameraManager::getActiveCameraIndex() const
@@ -386,10 +370,10 @@ bool CameraManager::initializeSDK()
     qDebug() << "初始化相机SDK...";
     QMutexLocker locker(&s_sdkMutex);
     if (s_sdkRefCount == 0) {
-        qDebug() << "首次初始化SDK...";
+        qInfo() << "首次初始化SDK...";
         int nRet = MV_CC_Initialize();
         if (nRet != MV_OK) {
-            qDebug() << "初始化SDK失败，错误码:" << nRet;
+            qCritical() << "初始化SDK失败，错误码:" << nRet;
             return false;
         }
         qDebug() << "SDK初始化成功。";
@@ -408,7 +392,7 @@ void CameraManager::cleanupSDK()
         qDebug() << "减少SDK引用计数。当前计数:" << s_sdkRefCount - 1;
         --s_sdkRefCount;
         if (s_sdkRefCount == 0 && m_sdkInitialized) {
-            qDebug() << "引用计数为0，释放SDK资源...";
+            qInfo() << "引用计数为0，释放SDK资源...";
             MV_CC_Finalize();
             m_sdkInitialized = false;
         }
@@ -419,22 +403,32 @@ void CameraManager::cleanupSDK()
 bool CameraManager::openCamera(CameraDeviceInfo &cameraInfo)
 {
     void* cameraHandle = nullptr;
-    short int nRet;
+    MVCC_INTVALUE height_ret;
+    MVCC_INTVALUE width_ret;
+    MVCC_FLOATVALUE frame_rate_ret;
+    MVCC_ENUMVALUE gamma_selector_ret;
+
+    int nRet;
+    uint32_t height = 480;
+    uint32_t width = 800;
+    float frame_rate = 20.0;
+    uint32_t gamma_value = 100;
+
     nRet = MV_CC_IsDeviceAccessible((MV_CC_DEVICE_INFO*)cameraInfo.deviceInfo, MV_ACCESS_Exclusive);
     if (nRet != true) {
-        qDebug() << QString("相机不可访问，错误码: 0x%1").arg(nRet, 0, 16);
+        qCritical() << QString("相机不可访问，错误码: 0x%1").arg(nRet, 0, 16);
         return false;
     }
     nRet = MV_CC_CreateHandle(&cameraHandle, (const MV_CC_DEVICE_INFO*)cameraInfo.deviceInfo);
     if (nRet != MV_OK) {
-        qDebug() << QString("创建相机句柄失败，错误码: 0x%1").arg(nRet, 0, 16);
+        qCritical() << QString("创建相机句柄失败，错误码: 0x%1").arg(nRet, 0, 16);
         return false;
     }
 
     qDebug() << QString("打开相机 %1...").arg(cameraInfo.index);
     nRet = MV_CC_OpenDevice(cameraHandle);
     if (nRet != MV_OK) {
-        qDebug() << QString("打开相机失败，错误码: 0x%1").arg(nRet, 0, 16);
+        qCritical() << QString("打开相机失败，错误码: 0x%1").arg(nRet, 0, 16);
         MV_CC_DestroyHandle(cameraHandle);
         return false;
     }
@@ -449,13 +443,105 @@ bool CameraManager::openCamera(CameraDeviceInfo &cameraInfo)
     qDebug() << QString("设置相机 %1 触发模式为连续采集...").arg(cameraInfo.index);
     nRet = MV_CC_SetEnumValue(cameraHandle, "TriggerMode", 0);
     if (nRet != MV_OK) {
-        qDebug() << QString("设置触发模式失败，错误码: 0x%1").arg(nRet, 0, 16);
+        qCritical() << QString("设置触发模式失败，错误码: 0x%1").arg(nRet, 0, 16);
     }
     {
         QMutexLocker locker(&m_mutex);
         m_cameraHandles.insert(cameraInfo.index, cameraHandle);
     }
-    qDebug() << QString("相机 %1 打开成功。").arg(cameraInfo.index);
+
+    // 设置并读取高度
+    nRet = MV_CC_SetHeight(cameraHandle, height);
+    if (nRet != MV_OK) {
+        qCritical() << QString("读取相机 %1 高度失败，错误码: 0x%2").arg(cameraInfo.index).arg(nRet, 0, 16);
+    } else {
+        nRet = MV_CC_GetHeight(cameraHandle, &height_ret);
+        if (nRet != MV_OK) {
+            qCritical() << QString("读取相机 %1 高度失败，错误码: 0x%2").arg(cameraInfo.index).arg(nRet, 0, 16);
+        }
+        if(height_ret.nCurValue != height) {
+            qCritical() << QString("相机 %1 高度设置值与读取值不符，设置值: %2, 读取值: %3")
+                            .arg(cameraInfo.index)
+                            .arg(height)
+                            .arg(height_ret.nCurValue);
+        }
+        qInfo() << QString("相机 %1 高度: %2").arg(cameraInfo.index).arg(height);
+    }
+
+    // 设置并读取宽度
+    nRet = MV_CC_SetWidth(cameraHandle, width);
+    if (nRet != MV_OK) {
+        qCritical() << QString("读取相机 %1 宽度失败，错误码: 0x%2").arg(cameraInfo.index).arg(nRet, 0, 16);
+    } else {
+        nRet = MV_CC_GetWidth(cameraHandle, &width_ret);
+        if (nRet != MV_OK) {
+            qCritical() << QString("读取相机 %1 宽度失败，错误码: 0x%2").arg(cameraInfo.index).arg(nRet, 0, 16);
+        }
+        if(width_ret.nCurValue != width) {
+            qCritical() << QString("相机 %1 宽度设置值与读取值不符，设置值: %2, 读取值: %3")
+                            .arg(cameraInfo.index)
+                            .arg(width)
+                            .arg(width_ret.nCurValue);
+        }
+        qInfo() << QString("相机 %1 宽度: %2").arg(cameraInfo.index).arg(width);
+    }
+
+    // 设置帧率
+    nRet = MV_CC_SetFrameRate(cameraHandle, frame_rate);
+    if (nRet != MV_OK) {
+        qCritical() << QString("设置相机 %1 帧率失败，错误码: 0x%2").arg(cameraInfo.index).arg(nRet, 0, 16);
+    } else {
+        nRet = MV_CC_GetFrameRate(cameraHandle, &frame_rate_ret);
+        if (nRet != MV_OK) {
+            qCritical() << QString("读取相机 %1 帧率失败，错误码: 0x%2").arg(cameraInfo.index).arg(nRet, 0, 16);
+        }
+        if(frame_rate_ret.fCurValue != frame_rate) {
+            qCritical() << QString("相机 %1 帧率设置值与读取值不符，设置值: %2, 读取值: %3")
+                            .arg(cameraInfo.index)
+                            .arg(frame_rate)
+                            .arg(frame_rate_ret.fCurValue);
+        }
+        qInfo() << QString("相机 %1 帧率: %2").arg(cameraInfo.index).arg(frame_rate);
+    }
+
+    // GammaENable
+    nRet = MV_CC_SetBoolValue(cameraHandle, "GammaEnable", true);
+    if (nRet != MV_OK) {
+        qCritical() << QString("设置相机 %1 Gamma使能失败，错误码: 0x%2").arg(cameraInfo.index).arg(nRet, 0, 16);
+    } else {
+        qInfo() << QString("相机 %1 Gamma使能设置成功。").arg(cameraInfo.index);
+    }
+
+    // 设置Gamma类型
+    nRet = MV_CC_SetGammaSelector(cameraHandle, MV_GAMMA_SELECTOR_SRGB);
+    if (nRet != MV_OK) {
+        qCritical() << QString("设置相机 %1 Gamma类型失败，错误码: 0x%2").arg(cameraInfo.index).arg(nRet, 0, 16);
+    } else {
+        nRet = MV_CC_GetGammaSelector(cameraHandle, &gamma_selector_ret);
+        if (nRet != MV_OK) {
+            qCritical() << QString("读取相机 %1 Gamma类型失败，错误码: 0x%2").arg(cameraInfo.index).arg(nRet, 0, 16);
+        }
+        if(gamma_selector_ret.nCurValue != MV_GAMMA_SELECTOR_SRGB) {
+            qCritical() << QString("相机 %1 Gamma类型设置值与读取值不符，设置值: %2, 读取值: %3")
+                            .arg(cameraInfo.index)
+                            .arg(MV_GAMMA_SELECTOR_SRGB)
+                            .arg(gamma_selector_ret.nCurValue);
+        }
+        qInfo() << QString("相机 %1 Gamma类型: %2").arg(cameraInfo.index).arg(gamma_selector_ret.nCurValue);
+    }
+
+    int nPacketSize = MV_CC_GetOptimalPacketSize(cameraHandle);
+    if (nPacketSize > 0)
+    {
+        nRet = MV_CC_SetIntValueEx(cameraHandle,"GevSCPSPacketSize",nPacketSize);
+        if(nRet != MV_OK) {
+            qWarning() << QString("Warning: Set Packet Size fail nRet [0x%1]!\n").arg(nRet, 0, 16);
+        }
+    } else {
+        qWarning() << QString("Warning: Get Packet Size fail nRet [0x%1]!\n").arg(nPacketSize, 0, 16);
+    }
+    
+    qInfo() << QString("相机 %1 打开成功。").arg(cameraInfo.index);
     return true;
 }
 
@@ -481,19 +567,19 @@ void CameraManager::updateCameraStatus(int cameraIndex, CameraStatus status)
                              (status == CAMERA_CONNECTED) ? "已连接" :
                              (status == CAMERA_ACQUIRING) ? "采集中" :
                              (status == CAMERA_ERROR) ? "错误" : "未知状态";
-    qDebug() << Q_FUNC_INFO << QString("检查相机 %1 连接状态...").arg(cameraIndex);
+    // qDebug() << Q_FUNC_INFO << QString("检查相机 %1 连接状态...").arg(cameraIndex);
     nRet = MV_CC_IsDeviceConnected(m_cameraHandles.value(cameraIndex, nullptr));
     if (nRet != true) {
         status = CAMERA_DISCONNECTED;
     }
-    qDebug() << Q_FUNC_INFO << "检查相机信息";
+    // qDebug() << Q_FUNC_INFO << "检查相机信息";
     {
         QMutexLocker locker(&m_mutex);
         if (!m_cameras.contains(cameraIndex)) {
             qDebug() << "无效的相机索引，无法更新状态:" << cameraIndex;
             return;
         }
-        qDebug() << Q_FUNC_INFO << "更新相机状态";
+        // qDebug() << Q_FUNC_INFO << "更新相机状态";
         qDebug() << QString("相机 %1 状态更新: %2 -> %3")
                         .arg(cameraIndex)
                         .arg(camerastate_current)
@@ -501,14 +587,15 @@ void CameraManager::updateCameraStatus(int cameraIndex, CameraStatus status)
         m_cameraStatus.insert(cameraIndex, status);
 
     }
-    qDebug() << Q_FUNC_INFO << "end";
+    // qDebug() << Q_FUNC_INFO << "end";
 }
 
 CameraThread::CameraThread(void* cameraHandle, int cameraIndex, QObject *parent)
     : QThread(parent),
       m_cameraHandle(cameraHandle),
       m_cameraIndex(cameraIndex),
-      m_isAcquiring(false)
+      m_isAcquiring(false),
+      m_lastImage(QImage())
 {
 }
 
@@ -554,17 +641,17 @@ void CameraThread::run()
         m_isAcquiring = true;
     }
 
+    qInfo() << QString("相机 %1 采集线程启动...").arg(m_cameraIndex);
     // 开始采集
     int nRet = MV_CC_StartGrabbing(m_cameraHandle);
     if (nRet != MV_OK) {
-        qDebug() << QString("相机 %1 开始采集失败，错误码: %2")
+        qCritical() << QString("相机 %1 开始采集失败，错误码: %2")
                         .arg(m_cameraIndex)
                         .arg(nRet);
         QMutexLocker locker(&m_mutex);
         m_isAcquiring = false;
         return;
     }
-    // locker.unlock();
 
     MV_FRAME_OUT stImageInfo = {0};
 
@@ -575,31 +662,42 @@ void CameraThread::run()
                 break;
             }
         }
+
         // 获取图像
         nRet = MV_CC_GetImageBuffer(m_cameraHandle, &stImageInfo, 1000);
         if (nRet == MV_OK) {
-            // QImage image = convertToQImage(&stImageInfo);
-            QImage image = convertBayerToQImage(&stImageInfo);
+            QImage image = convertToQImage(&stImageInfo);
+            // QImage image = convertBayerToQImage(&stImageInfo);
+            // 添加安全检查
             if (!image.isNull()) {
                 {
                     QMutexLocker locker(&m_mutex);
-                    m_lastImage = image.copy();
+                    if (!m_lastImage.isNull()) {
+                        m_lastImage = QImage(); // 清空旧图像
+                    }
+                    m_lastImage = image;
                 }
                 emit newImage(image);
+            } else {
+                qWarning() << QString("相机 %1 转换的图像无效或为空")
+                                .arg(m_cameraIndex);
             }
-            MV_CC_FreeImageBuffer(m_cameraHandle, &stImageInfo);
+            // MV_CC_FreeImageBuffer(m_cameraHandle, &stImageInfo);
         } else {
-            qDebug() << QString("相机 %1 获取图像失败，错误码: %2")
+            qWarning() << QString("相机 %1 获取图像失败，错误码: 0x%2")
                             .arg(m_cameraIndex)
-                            .arg(nRet);
+                            .arg(nRet, 0, 16);
         }
+        MV_CC_FreeImageBuffer(m_cameraHandle, &stImageInfo);
+        MV_CC_ClearImageBuffer(m_cameraHandle);
 
-        msleep(1);
+        QThread::msleep(3); // 避免过度占用CPU
     }
 
     MV_CC_StopGrabbing(m_cameraHandle);
     QMutexLocker locker(&m_mutex);
     m_isAcquiring = false;
+    qInfo() << QString("相机 %1 采集线程结束。").arg(m_cameraIndex);
 }
 QImage CameraThread::convertToQImage(MV_FRAME_OUT *pFrame)
 {
@@ -634,11 +732,93 @@ QImage CameraThread::convertToQImage(MV_FRAME_OUT *pFrame)
     }
         
     default:
-        qDebug() << "不支持的像素格式:" << pFrame->stFrameInfo.enPixelType;
+        qWarning() << "不支持的像素格式:" << pFrame->stFrameInfo.enPixelType;
         return QImage();
     }
 }
 
+// QImage CameraThread::convertBayerToQImage(MV_FRAME_OUT *pFrame)
+// {
+//     // 详细的参数检查
+//     if (!pFrame) {
+//         qDebug() << "pFrame 为空指针";
+//         return QImage();
+//     }
+    
+//     if (!pFrame->pBufAddr) {
+//         qDebug() << "图像缓冲区为空";
+//         return QImage();
+//     }
+    
+//     int width = pFrame->stFrameInfo.nWidth;
+//     int height = pFrame->stFrameInfo.nHeight;
+    
+//     if (width <= 0 || height <= 0) {
+//         qDebug() << "无效的图像尺寸:" << width << "x" << height;
+//         return QImage();
+//     }
+    
+//     if (pFrame->stFrameInfo.nFrameLen <= 0) {
+//         qDebug() << "无效的帧长度:" << pFrame->stFrameInfo.nFrameLen;
+//         return QImage();
+//     }
+    
+//     // 计算需要的缓冲区大小
+//     int requiredBufferSize = width * height * 3; // RGB24
+    
+//     // 分配RGB缓冲区 - 使用栈上数组或智能指针
+//     uchar* rgbBuffer = new uchar[requiredBufferSize];
+//     if (!rgbBuffer) {
+//         qDebug() << "内存分配失败，大小:" << requiredBufferSize;
+//         return convertBayerToMonoQImage(pFrame);
+//     }
+    
+//     // 清零缓冲区
+//     memset(rgbBuffer, 0, requiredBufferSize);
+    
+//     // 设置转换参数
+//     MV_CC_PIXEL_CONVERT_PARAM_EX stConvertParam = {0};
+//     stConvertParam.nWidth = width;
+//     stConvertParam.nHeight = height;
+//     stConvertParam.pSrcData = pFrame->pBufAddr;
+//     stConvertParam.nSrcDataLen = pFrame->stFrameInfo.nFrameLen;
+//     stConvertParam.enSrcPixelType = pFrame->stFrameInfo.enPixelType;
+//     stConvertParam.enDstPixelType = PixelType_Gvsp_RGB8_Packed; // 转换为RGB24
+//     stConvertParam.pDstBuffer = rgbBuffer;
+//     stConvertParam.nDstBufferSize = requiredBufferSize;
+    
+//     // 执行转换
+//     int nRet = MV_CC_ConvertPixelTypeEx(m_cameraHandle, &stConvertParam);
+//     if (MV_OK != nRet) {
+//         qDebug() << "拜耳转换失败，错误码(hex):" << QString("0x%1").arg(nRet, 0, 16);
+        
+//         // 清理内存
+//         delete[] rgbBuffer;
+        
+//         // 回退到灰度显示
+//         return convertBayerToMonoQImage(pFrame);
+//     }
+    
+//     // 创建QImage并管理内存
+//     // 注意：QImage不会复制数据，它直接使用rgbBuffer
+//     // 我们需要确保在QImage销毁时清理内存
+//     QImage image(rgbBuffer, width, height, width * 3, QImage::Format_RGB888);
+    
+//     // 检查图像是否有效
+//     if (image.isNull() ) {
+//         qDebug() << "创建的QImage无效";
+//         delete[] rgbBuffer;
+//         return QImage();
+//     }
+    
+//     // 返回一个深度拷贝，这样QImage会管理自己的内存
+//     QImage result = image.copy();
+    
+//     // 释放我们分配的内存
+//     delete[] rgbBuffer;
+    
+//     return result;
+// }
 // 使用SDK进行拜耳转换
 QImage CameraThread::convertBayerToQImage(MV_FRAME_OUT *pFrame)
 {
@@ -662,7 +842,7 @@ QImage CameraThread::convertBayerToQImage(MV_FRAME_OUT *pFrame)
     // 执行转换
     int nRet = MV_CC_ConvertPixelTypeEx(m_cameraHandle, &stConvertParam);
     if (MV_OK != nRet) {
-        qDebug() << "拜耳转换失败:" << nRet;
+        qWarning() << "拜耳转换失败:" << QString("0x%1").arg(nRet, 0, 16);
         
         // 失败时回退到灰度显示
         return convertBayerToMonoQImage(pFrame);
@@ -671,6 +851,7 @@ QImage CameraThread::convertBayerToQImage(MV_FRAME_OUT *pFrame)
     // 创建QImage（注意：SDK输出的是RGB格式）
     return QImage(rgbBuffer.data(), width, height, width * 3, QImage::Format_RGB888);
 }
+
 // 备用方案：转换为灰度图像
 QImage CameraThread::convertBayerToMonoQImage(MV_FRAME_OUT *pFrame)
 {
