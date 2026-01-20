@@ -33,7 +33,9 @@ public:
 
 private slots:
     void onStartCamera();
+    void onStartOneCamera(uint32_t id);
     void onStopCamera();
+    void onStopOneCamera(uint32_t id);
     void onNewImage(const QImage &image);
     void onCameraError(const QString &error);
     void onShowWifiSettings();
@@ -86,12 +88,12 @@ private:
     // CameraThread *m_cameraThread;
     // 多相机管理相关
     QList<int> m_cameraList;
-    int m_currentCameraIndex;
+    // int m_currentCameraIndex;
     CameraManager *m_cameraManager;
     
     // 相机切换UI
     QMenu *m_cameraSwitchMenu;
-    QActionGroup *m_cameraActionGroup;
+    // QActionGroup *m_cameraActionGroup;
     QAction *m_nextCameraAction;
     QAction *m_prevCameraAction;
     QAction *m_stopCameraAction;
